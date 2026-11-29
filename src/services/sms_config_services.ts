@@ -22,9 +22,7 @@
  */
 
 import sms_patterns from "@/assets/sms_patterns.json";
-import * as Network from "expo-network";
-import { Platform } from "react-native";
-import { MMKVLoader } from "react-native-mmkv-storage";
+import { Platform } from "../utils/platform";
 import { SmsPattern, parseSmsPattern } from "../models/sms_pattern";
 
 // NOTE: Ensure your tsconfig.json has:
@@ -47,23 +45,42 @@ const CONNECTIVITY_CHECK_TIMEOUT_MS = 3_000;
 /** MMKV storage key for persisted patterns. */
 const MMKV_PATTERNS_KEY = "sms_patterns_cache";
 
-// ─── MMKV Instance ────────────────────────────────────────────────────────────
+// ─── Storage Adapter (MMKV with safe in-memory fallback) ──────────────────────
 
-/**
- * Dedicated MMKV instance for SMS config persistence.
- * Uses MMKVLoader builder pattern — isolated instance ID prevents
- * key collisions with other stores in the app.
- *
- * Builder chain: MMKVLoader → withInstanceID → initialize
- */
-const storage = Platform.OS === "web"
-  ? {
-    setArrayAsync: async () => { },
-    getArrayAsync: async () => null,
-  } as any
-  : new MMKVLoader()
-    .withInstanceID("sms-config-storage")
-    .initialize();
+interface StorageInterface {
+  getString(key: string): string | null | undefined;
+  set(key: string, value: string): void;
+}
+
+let _storage: StorageInterface | null = null;
+function getStorage(): StorageInterface {
+  if (_storage) return _storage;
+
+  const isNative =
+    typeof (globalThis as any).HermesInternal !== "undefined" ||
+    typeof (globalThis as any).__fbBatchedBridge !== "undefined" ||
+    typeof (globalThis as any).nativeFabricUIManager !== "undefined";
+
+  if (isNative) {
+    try {
+      const dynamicRequire = (0, eval)("require");
+      const { createMMKV } = dynamicRequire("react-native-mmkv");
+      _storage = createMMKV({ id: "sms-config-storage" });
+      return _storage!;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  const mem = new Map<string, string>();
+  _storage = {
+    getString: (key: string) => mem.get(key) ?? null,
+    set: (key: string, value: string) => {
+      mem.set(key, value);
+    },
+  };
+  return _storage;
+}
 
 // ─── In-flight Guard ──────────────────────────────────────────────────────────
 
@@ -120,37 +137,19 @@ async function _loadAssetPatterns(): Promise<SmsPattern[]> {
  */
 async function _hasInternetConnection(): Promise<boolean> {
   try {
-    const state = await Network.getNetworkStateAsync();
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => controller.abort(),
+      CONNECTIVITY_CHECK_TIMEOUT_MS,
+    );
 
-    // No connection at all
-    if (!state.isConnected) {
-      return false;
-    }
-
-    // expo-network also provides isInternetReachable — use it if available
-    if (state.isInternetReachable === false) {
-      return false;
-    }
-
-    // Additional reachability check: try to hit a known server
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(
-        () => controller.abort(),
-        CONNECTIVITY_CHECK_TIMEOUT_MS,
-      );
-
-      const response = await fetch("https://www.google.com", {
-        signal: controller.signal,
-        method: "HEAD",
-      });
-      clearTimeout(timeout);
-      return response.ok;
-    } catch {
-      return false;
-    }
-  } catch (e) {
-    // console.debug(`[SmsConfig] Error checking connectivity: ${e}`);
+    const response = await fetch("https://www.google.com", {
+      signal: controller.signal,
+      method: "HEAD",
+    });
+    clearTimeout(timeout);
+    return response.ok;
+  } catch {
     return false;
   }
 }
@@ -320,8 +319,7 @@ export function debugSms(smsText: string): void {
  * react-native-mmkv-storage stores arrays/objects natively, so no coercion needed.
  */
 export async function savePatterns(patterns: SmsPattern[]): Promise<void> {
-  await storage.setArrayAsync(MMKV_PATTERNS_KEY, patterns as unknown[]);
-  // console.debug(`[SmsConfig] Saved ${patterns.length} patterns to MMKV`);
+  getStorage().set(MMKV_PATTERNS_KEY, JSON.stringify(patterns));
 }
 
 /**
@@ -336,13 +334,15 @@ export async function getPatterns(
   allowRemoteFetch = true,
 ): Promise<SmsPattern[]> {
   // 1. Try MMKV cache first
-  // const cached = await storage.getArrayAsync<SmsPattern>(MMKV_PATTERNS_KEY);
-  // if (cached && cached.length > 0) {
-  //   console.debug(
-  //   `[SmsConfig] Loaded ${cached.length} patterns from MMKV cache`,
-  //   );
-  //   return cached;
-  // }
+  const cachedJson = getStorage().getString(MMKV_PATTERNS_KEY);
+  if (cachedJson) {
+    try {
+      const parsed = JSON.parse(cachedJson);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed as SmsPattern[];
+      }
+    } catch (_) {}
+  }
 
   // 2. Try remote fetch
   if (allowRemoteFetch) {
@@ -357,15 +357,10 @@ export async function getPatterns(
       } catch (e) {
         // console.debug(`[SmsConfig] Error fetching remote patterns: ${e}`);
       }
-    } else {
-      // console.debug(
-      // "[SmsConfig] No internet connection, cannot fetch remote patterns",
-      // );
     }
   }
 
   // 3. Fallback: bundled asset
-  // console.debug("[SmsConfig] Using asset patterns as fallback");
   const assetPatterns = await _loadAssetPatterns();
   if (assetPatterns.length > 0) {
     await savePatterns(assetPatterns);
@@ -443,10 +438,15 @@ export async function refreshPatternsFromInternet(): Promise<number> {
  */
 export async function initializePatterns(): Promise<boolean> {
   // Patterns already exist — no sync on launch (sync happens on explicit refresh)
-  // const cached = await storage.getArrayAsync<SmsPattern>(MMKV_PATTERNS_KEY);
-  // if (cached && cached.length > 0) {
-  //   return false; // No internet needed, we have cached patterns
-  // }
+  const cachedJson = getStorage().getString(MMKV_PATTERNS_KEY);
+  if (cachedJson) {
+    try {
+      const parsed = JSON.parse(cachedJson);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return false; // No internet needed, we have cached patterns
+      }
+    } catch (_) {}
+  }
 
   // No patterns stored — need to fetch
   const hasInternet = await _hasInternetConnection();

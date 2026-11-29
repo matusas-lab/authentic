@@ -1,4 +1,5 @@
 // src/store/smsStore.ts
+import type { SmsMessage as ReaderSmsMessage } from "../../modules/sms-reader";
 import { InboxSmsMessages } from "@/models/types";
 import { observable } from "@legendapp/state";
 import { persistObservable } from "@legendapp/state/persist";
@@ -55,11 +56,18 @@ export function trackIncomingSms(data: {
   console.log("Incoming SMS tracked:", smsStore$.messages.peek());
 }
 
-export function trackHistoricalSms(inboxSms: InboxSmsMessages[]) {
+export function trackHistoricalSms(
+  inboxSms: (InboxSmsMessages | ReaderSmsMessage)[],
+) {
   inboxSms.forEach((message) => {
-    // const id = generateSmsId(message.originatingAddress, message.timestamp);
-    console.log("inbox sms id: ", message.id);
-    const smsId = message.id;
+    const rawId = (message as any).id ?? (message as any)._id;
+    const address =
+      (message as any).originatingAddress ??
+      (message as any).address ??
+      "unknown";
+    const timestamp =
+      (message as any).timestamp ?? (message as any).date ?? Date.now();
+    const smsId = String(rawId ?? `${address}_${timestamp}`);
     // O(1) existence check
     if (smsStore$.messages[smsId].peek()) {
       return;
@@ -68,9 +76,9 @@ export function trackHistoricalSms(inboxSms: InboxSmsMessages[]) {
     // Direct keyed set
     smsStore$.messages[smsId].set({
       id: smsId,
-      originatingAddress: message.originatingAddress,
-      body: message.body,
-      timestamp: message.timestamp,
+      originatingAddress: address,
+      body: message.body ?? "",
+      timestamp: Number(timestamp),
       // syncStatus: 'pending',
     });
   });

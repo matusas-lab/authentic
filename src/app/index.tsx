@@ -6,7 +6,7 @@ import {
   smsStore$,
   trackHistoricalSms,
   trackIncomingSms,
-} from "@/store/smsStore";
+} from "@/providers/smsStore";
 import { when } from "@legendapp/state";
 import { Memo, observer } from "@legendapp/state/react";
 import {
@@ -17,7 +17,16 @@ import {
 import { useEffect, useState } from "react";
 import { ScrollView, StyleSheet, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import SmsReaderModule from "../../modules/sms-reader/src/SmsReaderModule";
+import {
+  Button,
+  Card,
+  Paragraph,
+  TamaguiProvider,
+  Text,
+  XStack,
+} from "tamagui";
+import { getInboxSms } from "../../modules/sms-reader";
+import config from "../../tamagui.config";
 
 export default observer(function HomeScreen() {
   const [messages, setMessages] = useState([]);
@@ -47,7 +56,7 @@ export default observer(function HomeScreen() {
         await startSmsListenerServiceAsync();
         console.log("🚀 SMS Foreground Service started");
       }
-      const rawHistorical = await SmsReaderModule.getInboxSms();
+      const rawHistorical = await getInboxSms();
       console.log("raw historical sms", rawHistorical);
       trackHistoricalSms(rawHistorical);
     })();
@@ -69,78 +78,97 @@ export default observer(function HomeScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <ThemedView style={styles.card}>
-        {/* <ThemedText type="title">Incoming SMS Tracker</ThemedText> */}
+    <TamaguiProvider config={config} defaultTheme="light">
+      <SafeAreaView style={styles.container}>
+        <ThemedView style={styles.card}>
+          {/* <ThemedText type="title">Incoming SMS Tracker</ThemedText> */}
 
-        {/* Reactive Hydration Status */}
-        <Memo>
-          {() => {
-            const isLoaded = persistSmsStatus.state.isLoadedLocal.get();
-            return (
-              <ThemedText style={{ color: isLoaded ? "#4CAF50" : "#FF9800" }}>
-                Storage Hydrated: {isLoaded ? "YES ✅" : "NO ⏳"}
-              </ThemedText>
-            );
-          }}
-        </Memo>
-
-        {/* Action Buttons */}
-        <View style={styles.buttonRow}>
-          <TouchableOpacity style={styles.btnPrimary} onPress={addSimulatedSms}>
-            <ThemedText style={styles.btnText}>+ Simulate SMS</ThemedText>
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.btnDanger} onPress={clearMessages}>
-            <ThemedText style={styles.btnText}>Clear</ThemedText>
-          </TouchableOpacity>
-        </View>
-
-        {/* List of Incoming SMS */}
-        <ThemedText style={{ marginTop: Spacing.three }}>
-          Tracked SMS:
-        </ThemedText>
-        <ScrollView style={styles.list}>
+          {/* Reactive Hydration Status */}
           <Memo>
             {() => {
-              const messagesMap = smsStore$.messages.get();
-              const list = Object.values(messagesMap ?? {}).sort(
-                (a, b) => b.timestamp - a.timestamp,
-              );
-
-              if (list.length === 0) {
-                return (
-                  <ThemedText type="small" style={{ opacity: 0.6 }}>
-                    No SMS tracked yet. Send an SMS to this device or tap
-                    Simulate.
-                  </ThemedText>
-                );
-              }
-
+              const isLoaded = persistSmsStatus.state.isLoadedLocal.get();
               return (
-                <>
-                  {list.map((sms) => (
-                    <ThemedView key={sms.id} style={styles.item}>
-                      <View style={styles.itemHeader}>
-                        <ThemedText style={{ fontWeight: "bold" }}>
-                          {sms.originatingAddress}
-                        </ThemedText>
-                        <ThemedText type="small" style={{ opacity: 0.6 }}>
-                          {new Date(sms.timestamp).toLocaleTimeString()}
-                        </ThemedText>
-                      </View>
-                      <ThemedText style={{ marginTop: 4 }}>
-                        {sms.body}
-                      </ThemedText>
-                    </ThemedView>
-                  ))}
-                </>
+                <ThemedText style={{ color: isLoaded ? "#4CAF50" : "#FF9800" }}>
+                  Storage Hydrated: {isLoaded ? "YES ✅" : "NO ⏳"}
+                </ThemedText>
               );
             }}
           </Memo>
-        </ScrollView>
-      </ThemedView>
-    </SafeAreaView>
+
+          {/* Action Buttons */}
+          <View style={styles.buttonRow}>
+            <TouchableOpacity
+              style={styles.btnPrimary}
+              onPress={addSimulatedSms}
+            >
+              <ThemedText style={styles.btnText}>+ Simulate SMS</ThemedText>
+            </TouchableOpacity>
+            <Button theme="yellow_level2" style={{ borderRadius: 0 }}>
+              Tamagui Button
+            </Button>
+            <TouchableOpacity style={styles.btnDanger} onPress={clearMessages}>
+              <ThemedText style={styles.btnText}>Clear</ThemedText>
+            </TouchableOpacity>
+          </View>
+
+          {/* List of Incoming SMS */}
+          <ThemedText style={{ marginTop: Spacing.one }}>
+            Tracked SMS:
+          </ThemedText>
+          <ScrollView style={styles.list} contentContainerStyle={{ gap: 2 }}>
+            <Memo>
+              {() => {
+                const messagesMap = smsStore$.messages.get();
+                const list = Object.values(messagesMap ?? {}).sort(
+                  (a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0),
+                );
+
+                if (list.length === 0) {
+                  return (
+                    <Text>
+                      No SMS tracked yet. Send an SMS to this device or tap
+                      Simulate.
+                    </Text>
+                  );
+                }
+
+                return (
+                  <>
+                    {list.map((sms) => (
+                      <Card
+                        key={sms.id}
+                        size="sm"
+                        backgroundColor="black"
+                        rounded={4}
+                        color="whitesmoke"
+                        // rounded={2} // set to 0 for razor-sharp 90° corners
+                      >
+                        <Card.Header p="3" gap="2">
+                          <XStack justify="space-between" items="center">
+                            <Text color="white" fontWeight="bold">
+                              {sms.originatingAddress}
+                            </Text>
+                            <Text color="white" fontSize="sm" opacity={0.6}>
+                              {new Date(
+                                sms.timestamp ?? Date.now(),
+                              ).toLocaleTimeString()}
+                            </Text>
+                          </XStack>
+
+                          <Paragraph size="sm" color="white">
+                            {sms.body}
+                          </Paragraph>
+                        </Card.Header>
+                      </Card>
+                    ))}
+                  </>
+                );
+              }}
+            </Memo>
+          </ScrollView>
+        </ThemedView>
+      </SafeAreaView>
+    </TamaguiProvider>
   );
 });
 
@@ -155,7 +183,13 @@ const styles = StyleSheet.create({
   btnPrimary: { backgroundColor: "#90abc7ff", padding: 12, borderRadius: 2 },
   btnDanger: { backgroundColor: "#d86f69ff", padding: 12, borderRadius: 2 },
   btnText: { color: "#FFF", fontWeight: "bold" },
-  list: { flex: 1, marginTop: Spacing.two },
+  list: {
+    display: "flex",
+    flexDirection: "column",
+    flex: 1,
+    marginTop: Spacing.three,
+    gap: Spacing.five,
+  },
   item: {
     padding: 12,
     marginVertical: 4,

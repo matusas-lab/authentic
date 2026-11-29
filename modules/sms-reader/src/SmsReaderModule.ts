@@ -1,12 +1,69 @@
-import { NativeModule, requireNativeModule } from "expo";
-// import { SmsMessageInterface } from "./SmsReader.types";
-import { HistoricalSmsMessage } from "@/models/types";
+// modules/sms-reader/src/SmsReaderModule.ts
+import type { NativeModule } from "expo";
+import {
+  DEFAULT_SMS_COLUMNS,
+  GetInboxSmsOptions,
+  NativeInboxSmsArgs,
+  OrderBy,
+  SmsColumn,
+  SmsFilter,
+  SmsMessage,
+  Sort,
+} from "./SmsReader.types";
+import { buildGetInboxSmsArgs } from "./SmsReaderQueryBuilder";
 
-declare class SmsReaderModule extends NativeModule<{}> {
-  getInboxSms(
-    limit?: number | null,
-    sinceTimestamp?: number | null,
-  ): Promise<HistoricalSmsMessage[]>;
+declare class NativeSmsReaderModule extends NativeModule<{}> {
+  getInboxSms(options?: NativeInboxSmsArgs): Promise<SmsMessage[]>;
 }
 
-export default requireNativeModule<SmsReaderModule>("SmsReader");
+let nativeModuleInstance: NativeSmsReaderModule | null = null;
+function getNativeModule(): NativeSmsReaderModule | null {
+  if (nativeModuleInstance == null) {
+    try {
+      const dynamicRequire = (0, eval)("require");
+      const expo = dynamicRequire("expo");
+      if (typeof expo?.requireNativeModule === "function") {
+        nativeModuleInstance = expo.requireNativeModule("SmsReader");
+      }
+    } catch {
+      nativeModuleInstance = null;
+    }
+  }
+  return nativeModuleInstance;
+}
+
+/**
+ * Query SMS Inbox, mirroring Totals `Telephony.instance.getInboxSms`.
+ *
+ * Parameters:
+ * - `columns`: List of columns (defaults to [ID, ADDRESS, BODY, DATE]).
+ * - `filter`: SQL filter built with `SmsFilter`.
+ * - `sortOrder`: Sorting order list [OrderBy(SmsColumn.DATE, Sort.DESC)].
+ * - `limit`: Optional maximum count to prevent OOM on budget devices.
+ * - `sinceTimestamp`, `beforeTimestamp`, `addresses`, `subscriptionId`: Optional filters.
+ */
+export async function getInboxSms(
+  options: GetInboxSmsOptions = {},
+): Promise<SmsMessage[]> {
+  const nativeArgs = buildGetInboxSmsArgs(options);
+  const mod = getNativeModule();
+  if (!mod) {
+    return [];
+  }
+  const results = await mod.getInboxSms(nativeArgs);
+  return results ?? [];
+}
+
+const SmsReaderModule = {
+  getInboxSms,
+  buildGetInboxSmsArgs,
+  SmsColumn,
+  DEFAULT_SMS_COLUMNS,
+  SmsFilter,
+  OrderBy,
+  Sort,
+};
+
+export default SmsReaderModule;
+export * from "./SmsReader.types";
+export { buildGetInboxSmsArgs } from "./SmsReaderQueryBuilder";

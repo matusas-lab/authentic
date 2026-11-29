@@ -32,7 +32,15 @@
  * ============================================================================
  */
 
-import { Platform } from "react-native";
+import { Platform } from "../utils/platform";
+import {
+  getInboxSms,
+  SmsColumn,
+  SmsFilter,
+  OrderBy,
+  Sort,
+} from "../../modules/sms-reader";
+import type { SmsMessage } from "../../modules/sms-reader";
 import { CASH_CONSTANTS, buildAtmReference } from "../constants/cash_constants";
 import { Bank } from "../models/bank";
 import {
@@ -50,6 +58,7 @@ import {
   senderAddressMatchesBank,
 } from "../utils/bank_sender_matcher";
 import { extractTransactionDetails } from "../utils/pattern_parser";
+import { SmsMessageClassifier } from "../utils/sms_message_classifier";
 import {
   createSmsTransactionSourceFromParts,
   smsTransactionSourceToJson,
@@ -373,11 +382,17 @@ export async function init(options?: {
         isGranted = Boolean(res?.granted);
       } else {
         // Fallback for Android PermissionsAndroid
-        const { PermissionsAndroid } = require("react-native");
-        const granted = await PermissionsAndroid.check(
-          PermissionsAndroid.PERMISSIONS.RECEIVE_SMS,
-        );
-        isGranted = Boolean(granted);
+        const dynamicRequire = (0, eval)("require");
+        const rn = dynamicRequire("react-native");
+        const PermissionsAndroid = rn?.PermissionsAndroid;
+        if (PermissionsAndroid) {
+          const granted = await PermissionsAndroid.check(
+            PermissionsAndroid.PERMISSIONS.RECEIVE_SMS,
+          );
+          isGranted = Boolean(granted);
+        } else {
+          isGranted = true;
+        }
       }
     } catch {
       isGranted = true; // Attempt listener setup anyway
@@ -580,26 +595,34 @@ export async function syncBankSmsRange({
   includeEnd: boolean;
   getInboxMessages?: GetInboxMessagesFn;
 }): Promise<TodaySmsSyncResult> {
-  const fromMs = start.getTime();
-  const toMs = end.getTime();
+  const lowerBound = start.getTime().toString();
+  const upperBound = end.getTime().toString();
 
-  // Replaces Telephony.instance.getInboxSms with custom module's getInboxMessages()
-  const rawMessages = getInboxMessages
-    ? await getInboxMessages({ fromMs, toMs })
-    : [];
+  const startFilter = includeStart
+    ? SmsFilter.where(SmsColumn.DATE).greaterThanOrEqualTo(lowerBound)
+    : SmsFilter.where(SmsColumn.DATE).greaterThan(lowerBound);
+  const filter = includeEnd
+    ? startFilter.and(SmsColumn.DATE).lessThanOrEqualTo(upperBound)
+    : startFilter.and(SmsColumn.DATE).lessThan(upperBound);
 
-  const filteredMessages = rawMessages.filter((message) => {
-    const time = message.date ?? 0;
-    const meetsStart = includeStart ? time >= fromMs : time > fromMs;
-    const meetsEnd = includeEnd ? time <= toMs : time < toMs;
-    return meetsStart && meetsEnd;
+  const queryFn = getInboxMessages
+    ? (opts: any) => getInboxMessages(opts)
+    : getInboxSms;
+
+  const messages = await queryFn({
+    columns: [
+      SmsColumn.ID,
+      SmsColumn.ADDRESS,
+      SmsColumn.BODY,
+      SmsColumn.DATE,
+      SmsColumn.SUBSCRIPTION_ID,
+    ],
+    filter,
+    sortOrder: [new OrderBy(SmsColumn.DATE, Sort.DESC)],
   });
 
-  // Sort descending by date (OrderBy(SmsColumn.DATE, sort: Sort.DESC))
-  filteredMessages.sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
-
   return processInboxMessages(
-    filteredMessages,
+    messages,
     getInboxMessages ? { getInboxMessages } : undefined,
   );
 }
@@ -1077,20 +1100,29 @@ export async function findCanonicalInboxCopy({
   getInboxMessages?: GetInboxMessagesFn;
 }): Promise<InboxSmsMessage | null> {
   const anchor = messageDate ?? new Date();
-  const lowerBound = anchor.getTime() - _canonicalInboxLookupWindowMs;
-  const upperBound = Date.now() + _canonicalInboxLookupFutureSlackMs;
+  const lowerBound = (anchor.getTime() - _canonicalInboxLookupWindowMs).toString();
+  const upperBound = (Date.now() + _canonicalInboxLookupFutureSlackMs).toString();
 
-  // Replaces Telephony.instance.getInboxSms with getInboxMessages() from custom Expo module
-  const rawMessages = getInboxMessages
-    ? await getInboxMessages({ fromMs: lowerBound, toMs: upperBound })
-    : [];
+  const filter = SmsFilter.where(SmsColumn.DATE)
+    .greaterThanOrEqualTo(lowerBound)
+    .and(SmsColumn.DATE)
+    .lessThanOrEqualTo(upperBound);
 
-  const messages = rawMessages.filter((m) => {
-    const t = m.date ?? 0;
-    return t >= lowerBound && t <= upperBound;
+  const queryFn = getInboxMessages
+    ? (opts: any) => getInboxMessages(opts)
+    : getInboxSms;
+
+  const messages = await queryFn({
+    columns: [
+      SmsColumn.ID,
+      SmsColumn.ADDRESS,
+      SmsColumn.BODY,
+      SmsColumn.DATE,
+      SmsColumn.SUBSCRIPTION_ID,
+    ],
+    filter,
+    sortOrder: [new OrderBy(SmsColumn.DATE, Sort.DESC)],
   });
-
-  messages.sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
 
   let best: InboxSmsMessage | null = null;
   let bestScore = -1;
@@ -1940,13 +1972,19 @@ export async function processMessageInternal(
   }
 
   // 2. Non-ledger Telebirr Notifications Filter
-  if (bank.id === 6 && isTelebirrAtmAuthorization(messageBody)) {
+  if (
+    bank.id === 6 &&
+    SmsMessageClassifier.isTelebirrAtmAuthorization(messageBody)
+  ) {
     return createParseResult({
       status: ParseStatus.duplicate,
       reason: "Ignored Telebirr ATM authorization notice",
     });
   }
-  if (bank.id === 6 && isTelebirrAirtimeReceipt(messageBody)) {
+  if (
+    bank.id === 6 &&
+    SmsMessageClassifier.isTelebirrAirtimeReceipt(messageBody)
+  ) {
     return createParseResult({
       status: ParseStatus.duplicate,
       reason: "Ignored Telebirr airtime receipt acknowledgement",
@@ -2309,25 +2347,6 @@ export async function processMessageInternal(
 // HELPER UTILITIES: Telebirr classifier, Greeting & Ownership resolvers
 // (Included directly here to respect the strict rule: "don't create non-existing files")
 // ============================================================================
-
-const _telebirrAtmAuthorizationRegex =
-  /\bATM\s+withdraw(?:al)?\s+secret\s+code\s+is\s+(\d{4,8})\b/i;
-
-const _telebirrAirtimeReceiptPatterns = [
-  /you\s+have\s+received\s+ETB\s+[\d,.]+\s+airtime\s+from\s+\S+[\s\S]*?transaction\s+number\s+is\s+([A-Z0-9@-]+)/i,
-  /[\d,.]+\s+ብር[\s\S]*?ተሞልቶሎታል[\s\S]*?ቁጥርዎ\s+([A-Z0-9@-]+)/i,
-];
-
-function isTelebirrAtmAuthorization(messageBody: string): boolean {
-  return _telebirrAtmAuthorizationRegex.test(messageBody);
-}
-
-function isTelebirrAirtimeReceipt(messageBody: string): boolean {
-  for (const pattern of _telebirrAirtimeReceiptPatterns) {
-    if (pattern.test(messageBody)) return true;
-  }
-  return false;
-}
 
 function scopeSmsReference(
   bankId: number,

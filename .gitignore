@@ -48,3 +48,20 @@ modules/**/android/build/
 modules/**/android/.gradle/
 **/build/
 **/.gradle/
+
+# scratch and reference files
+chatgpt_dump.*
+convo_strings.*
+decode_turbo.*
+entryContext.*
+extract_chat.*
+extract_tag9.*
+flight_dump.*
+inspect_bootstrap.*
+inspect_script4.*
+parse_chat.*
+parse_stream.*
+script_*
+stream_preview.*
+tag9_*
+reference-totals/
