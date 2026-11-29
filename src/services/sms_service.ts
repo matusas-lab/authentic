@@ -41,6 +41,13 @@ import {
   resolvePrimaryCategoryId,
 } from "../models/transaction";
 import { createTransactionSourceSmsRecord } from "../models/transaction_source_sms";
+import {
+  bindSmsSubscription,
+  ensureCashAccount,
+  getAccounts,
+  getAccountsForBank,
+  updateAccountBalanceFromSms,
+} from "../repositories/account_repository";
 import { findMatchingAutoCategoryRules } from "../repositories/auto_category_rule_repository";
 import {
   getActiveBranch,
@@ -54,6 +61,10 @@ import {
   upsertTransaction,
 } from "../repositories/transaction_repository";
 import { saveTransactionSourceSms } from "../repositories/transaction_source_sms_repository";
+import {
+  accountHolderNameFromGreeting,
+  resolveSmsOwnershipWithSource,
+} from "../utils/account_identity";
 import {
   findBestBankForSenderAddress,
   normalizeBankSenderToken,
@@ -74,6 +85,14 @@ import {
 } from "../utils/sms_transaction_source";
 import { hasExactAmountAndBalanceDuplicate } from "../utils/transaction_duplicate_detector";
 import { getBanks } from "./bank_config_service";
+import {
+  dismissTransactionNotification,
+  showTransactionNotification,
+} from "./notification_service";
+import {
+  type CategoryLike,
+  transactionsToSuppress,
+} from "./self_transfer_notification_resolver";
 import { cleanSmsText, debugSms, getPatterns } from "./sms_config_services";
 
 // ============================================================================
@@ -113,6 +132,7 @@ export interface SmsIngestionPorts {
   notifier?: SmsNotifierPort;
   config?: SmsConfigPort;
   registeredAccounts?: readonly Account[];
+  categories?: readonly CategoryLike[];
   platformOS?: string;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
@@ -884,10 +904,8 @@ export async function hasRegisteredAccountForBank(
   bankId: number,
   registeredAccounts?: readonly Account[],
 ): Promise<boolean> {
-  if (registeredAccounts && registeredAccounts.length > 0) {
-    return registeredAccounts.some((account) => account.bank_id === bankId);
-  }
-  return true;
+  const accounts = registeredAccounts ?? getAccounts();
+  return accounts.some((account) => account.bank_id === bankId);
 }
 
 export function containsAny(text: string, values: readonly string[]): boolean {
@@ -1168,16 +1186,27 @@ export async function createCashTransactionForAtmWithdrawal(
 
   const cashReference = buildAtmReference(withdrawal.reference ?? "");
   if (!cashReference) return null;
-  if (existingTransactions.some((t) => t.reference === cashReference)) {
+  if (
+    existingTransactions.some((t) => t.reference === cashReference) ||
+    getTransactionByReference(cashReference, withdrawal.business_id) != null
+  ) {
     return null;
   }
 
-  const currentCashBalance = currentCashWalletBalance(existingTransactions);
+  const cashAccount = ensureCashAccount({
+    businessId: withdrawal.business_id,
+    branchId: withdrawal.branch_id,
+  });
+  const currentCashBalance = currentCashWalletBalance(existingTransactions, {
+    businessId: withdrawal.business_id,
+    branchId: withdrawal.branch_id,
+  });
   const nowIso = (ports?.now ?? (() => new Date()))().toISOString();
 
   const cashTransaction = createTransaction({
     business_id: withdrawal.business_id,
     branch_id: withdrawal.branch_id,
+    account_id: cashAccount.id,
     bank_id: CASH_CONSTANTS.BANK_ID,
     amount: withdrawal.amount,
     currency_code: withdrawal.currency_code,
@@ -1205,7 +1234,13 @@ export async function createCashTransactionForAtmWithdrawal(
 
 export function currentCashWalletBalance(
   existingTransactions: readonly Transaction[],
+  options?: { businessId?: string; branchId?: string | null },
 ): number {
+  const accountBase = getAccountsForBank(CASH_CONSTANTS.BANK_ID, {
+    ...options,
+    ensureCash: false,
+  }).reduce((sum, account) => sum + account.balance, 0.0);
+
   const txDelta = existingTransactions
     .filter((t) => t.bank_id === CASH_CONSTANTS.BANK_ID)
     .reduce((sum, transaction) => {
@@ -1214,7 +1249,7 @@ export function currentCashWalletBalance(
       return sum;
     }, 0.0);
 
-  return txDelta;
+  return accountBase + txDelta;
 }
 
 export async function isWithdrawalBeforeCashCutoff(
@@ -1363,7 +1398,7 @@ export async function captureTransactionSourceSms({
 export async function showTransactionNotificationUnlessSelfTransfer(
   transaction: Transaction,
   bank: Bank | null,
-  notifier?: SmsNotifierPort,
+  ports?: SmsIngestionPorts,
 ): Promise<void> {
   const previousTurn = _transactionNotificationTurn;
   let resolveCurrentTurn: () => void;
@@ -1375,7 +1410,52 @@ export async function showTransactionNotificationUnlessSelfTransfer(
 
   try {
     await previousTurn;
-    await notifier?.showTransactionNotification?.({ transaction, bank });
+
+    try {
+      const transactions = getAllTransactions(transaction.business_id);
+      const banks = await resolveBanks({
+        allowRemoteFetch: false,
+        ...(ports?.config ? { config: ports.config } : {}),
+      });
+      const accounts =
+        ports?.registeredAccounts ??
+        getAccounts({
+          businessId: transaction.business_id,
+          branchId: transaction.branch_id,
+        });
+      const categories = ports?.categories ?? [];
+      const suppressedTransactions = transactionsToSuppress({
+        transaction,
+        transactions,
+        banks,
+        accounts,
+        categories,
+      });
+
+      if (suppressedTransactions.length > 0) {
+        const dismissedKeys = new Set<string>();
+        for (const suppressed of suppressedTransactions) {
+          const key = suppressed.reference ?? suppressed.id;
+          if (dismissedKeys.has(key)) continue;
+          dismissedKeys.add(key);
+
+          if (ports?.notifier?.dismissTransactionNotification) {
+            await ports.notifier.dismissTransactionNotification(suppressed);
+          } else {
+            await dismissTransactionNotification(suppressed);
+          }
+        }
+        return;
+      }
+    } catch {
+      // Proceed to dispatch notification if self-transfer check fails
+    }
+
+    if (ports?.notifier?.showTransactionNotification) {
+      await ports.notifier.showTransactionNotification({ transaction, bank });
+    } else {
+      await showTransactionNotification({ transaction, bank });
+    }
   } finally {
     resolveCurrentTurn!();
   }
@@ -1615,7 +1695,12 @@ export async function processMessageInternal(
   const { business: activeBusiness, branch: activeBranch } =
     ensureBusinessContext();
 
-  const registeredAccounts = ports?.registeredAccounts ?? [];
+  const registeredAccounts =
+    ports?.registeredAccounts ??
+    getAccounts({
+      businessId: activeBusiness.id,
+      branchId: activeBranch.id,
+    });
   const hasRegisteredAccount = await hasRegisteredAccountForBank(
     bank.id,
     registeredAccounts,
@@ -1670,7 +1755,7 @@ export async function processMessageInternal(
             await showTransactionNotificationUnlessSelfTransfer(
               canonicalResult.transaction,
               bank,
-              ports?.notifier,
+              ports,
             );
           }
           return canonicalResult;
@@ -1702,19 +1787,38 @@ export async function processMessageInternal(
   const ownershipBank =
     parsedBankId === bank.id ? bank : bankById(banks, parsedBankId);
 
-  let resolvedOwner: Account | null = null;
+  let resolvedOwnership: ReturnType<typeof resolveSmsOwnershipWithSource> = null;
   if (ownershipBank != null && registeredAccounts.length > 0) {
     const bankAccounts = registeredAccounts.filter(
       (account) => account.bank_id === parsedBankId,
     );
-    resolvedOwner = resolveSmsOwnership({
+    resolvedOwnership = resolveSmsOwnershipWithSource({
       bank: ownershipBank,
       accounts: bankAccounts,
       messageBody,
       parsedAccountNumber: details.accountNumber ?? null,
       sourceSubscriptionId,
     });
+    if (resolvedOwnership != null) {
+      if (sourceSubscriptionId != null && sourceSubscriptionId >= 0) {
+        const greetingName = accountHolderNameFromGreeting(
+          messageBody,
+          bankAccounts,
+        );
+        if (greetingName != null) {
+          bindSmsSubscription({
+            accountId: resolvedOwnership.account.id,
+            accountNumber: resolvedOwnership.account.account_number_masked,
+            bankId: parsedBankId,
+            subscriptionId: sourceSubscriptionId,
+            businessId: activeBusiness.id,
+            branchId: activeBranch.id,
+          });
+        }
+      }
+    }
   }
+  const resolvedOwner = resolvedOwnership?.account ?? null;
 
   const smsSource = createSmsTransactionSourceFromParts({
     bankId: parsedBankId,
@@ -1918,8 +2022,7 @@ export async function processMessageInternal(
     transaction_link: details.transactionLink ?? null,
     account_number: details.accountNumber ?? null,
     owner_account_number: resolvedOwner?.account_number_masked ?? null,
-    owner_assignment_source:
-      resolvedOwner != null ? automaticOwnerAssignment : null,
+    owner_assignment_source: resolvedOwnership?.assignmentSource ?? null,
     category_id: autoCategories.primaryCategoryId,
     category_ids: autoCategories.categoryIds,
     source_type: "sms",
@@ -1931,6 +2034,17 @@ export async function processMessageInternal(
     transaction_at: transactionAtIso,
     transaction_time_inferred: transactionTimeInferred,
   });
+
+  if (resolvedOwner != null && details.currentBalance != null) {
+    const parsedBal = parseNullableBalance(details.currentBalance);
+    if (parsedBal != null) {
+      updateAccountBalanceFromSms({
+        accountId: resolvedOwner.id,
+        balance: parsedBal,
+        balanceUpdatedAt: transactionAtIso,
+      });
+    }
+  }
 
   // 8. Atomic MMKV v4 + Legend-State Batch Commit
   batch(() => {
@@ -1964,7 +2078,7 @@ export async function processMessageInternal(
     await showTransactionNotificationUnlessSelfTransfer(
       savedTx,
       ownershipBank,
-      ports?.notifier,
+      ports,
     );
   }
 
@@ -1974,76 +2088,4 @@ export async function processMessageInternal(
   });
 }
 
-// ============================================================================
-// Account Greeting & Ownership Attribution Helpers
-// ============================================================================
 
-function accountHolderNameFromGreeting(
-  messageBody: string,
-  accounts: readonly Account[],
-): string | null {
-  const match = /^\s*(?:dear|hi|hello)\s+([^,;:\r\n]{1,100})/i.exec(
-    messageBody,
-  );
-  if (!match || !match[1]) return null;
-  const greeting = match[1].trim().toLowerCase();
-
-  for (const acc of accounts) {
-    const name = acc.account_holder_name.trim().toLowerCase();
-    if (name.length > 0 && greeting.includes(name)) {
-      return acc.account_holder_name;
-    }
-  }
-  return null;
-}
-
-function resolveSmsOwnership({
-  bank: _bank,
-  accounts,
-  messageBody,
-  parsedAccountNumber,
-  sourceSubscriptionId,
-}: {
-  bank: Bank;
-  accounts: readonly Account[];
-  messageBody: string;
-  parsedAccountNumber?: string | null;
-  sourceSubscriptionId?: number | null;
-}): Account | null {
-  if (accounts.length === 0) return null;
-  if (accounts.length === 1) return accounts[0]!;
-
-  const greetingOwner = accountHolderNameFromGreeting(messageBody, accounts);
-  if (greetingOwner != null) {
-    const match = accounts.find(
-      (a) =>
-        a.account_holder_name.toLowerCase() === greetingOwner.toLowerCase(),
-    );
-    if (match) return match;
-  }
-
-  if (sourceSubscriptionId != null) {
-    const subMatch = accounts.find(
-      (a) => a.sms_subscription_id === sourceSubscriptionId,
-    );
-    if (subMatch) return subMatch;
-  }
-
-  if (parsedAccountNumber != null && parsedAccountNumber.length > 0) {
-    const cleanParsed = parsedAccountNumber.replace(/[^0-9]/g, "");
-    const accMatch = accounts.find((a) => {
-      const cleanAcc = a.account_number_masked.replace(/[^0-9]/g, "");
-      return (
-        cleanAcc === cleanParsed ||
-        cleanAcc.endsWith(cleanParsed) ||
-        cleanParsed.endsWith(cleanAcc)
-      );
-    });
-    if (accMatch) return accMatch;
-  }
-
-  const defaultAcc = accounts.find((a) => a.is_default);
-  if (defaultAcc) return defaultAcc;
-
-  return accounts[0] ?? null;
-}
