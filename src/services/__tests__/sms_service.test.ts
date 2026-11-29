@@ -1,16 +1,26 @@
 import type { AppStateStatus } from "react-native";
 import { mapPersistences } from "@legendapp/state/persist";
+import * as Notifications from "expo-notifications";
 import { CASH_CONSTANTS, buildAtmReference } from "../../constants/cash_constants";
+import { createAccount } from "../../models/account";
 import { createAutoCategoryRule } from "../../models/auto_category_rule";
 import { DEFAULT_PREAUTH_BUSINESS_ID } from "../../models/business";
 import { DEFAULT_PREAUTH_MAIN_BRANCH_ID } from "../../models/branch";
 import {
+  automaticOwnerAssignment,
+  defaultOwnerAssignment,
   manualOwnerAssignment,
   selectedCategoryIds,
 } from "../../models/transaction";
+import { accountProvider$ } from "../../providers/account_provider";
 import { autoCategoryRuleProvider$ } from "../../providers/auto_category_rule_provider";
 import { businessProvider$ } from "../../providers/business_provider";
 import { transactionProvider$ } from "../../providers/transaction_provider";
+import {
+  clearAccounts,
+  ensureCashAccount,
+  saveAccount,
+} from "../../repositories/account_repository";
 import { upsertAutoCategoryRule } from "../../repositories/auto_category_rule_repository";
 import { initializeDefaultBusinessContext } from "../../repositories/business_repository";
 import {
@@ -32,7 +42,9 @@ import {
   listTransactionSourceSms,
 } from "../../repositories/transaction_source_sms_repository";
 import { SmsFilter, type SmsMessage } from "../../../modules/sms-reader";
+import { resetNotificationServiceForTests } from "../notification_service";
 import {
+  ParseStatus,
   getLastSmsCatchupAt,
   getRelevantBank,
   isRelevantMessage,
@@ -40,6 +52,7 @@ import {
   onBackgroundMessage,
   processInboxMessages,
   processMessage,
+  processMessageInternal,
   resetSmsServiceStateForTests,
   retryFailedParse,
   startSmsIngestion,
@@ -47,6 +60,17 @@ import {
   syncMissedBankSmsSinceLastCatchup,
   syncTodayBankSms,
 } from "../sms_service";
+
+interface MockNotificationsModule {
+  __mockNotificationState: {
+    channels: Map<string, Notifications.NotificationChannelInput>;
+    scheduled: Notifications.NotificationRequestInput[];
+    dismissed: string[];
+  };
+  __resetNotificationsMock: () => void;
+}
+
+const mockNotifications = Notifications as unknown as MockNotificationsModule;
 
 describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", () => {
   const sampleCbeCredit =
@@ -69,6 +93,42 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
 
   let backing: MmkvStorageLike;
 
+  function registerDefaultTestAccounts(): void {
+    saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 1,
+        account_number_masked: "1***4623",
+        account_match_key: "1000123454623",
+        account_holder_name: "Matusala Abrha",
+        is_default: true,
+      }),
+    );
+    saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 4,
+        account_number_masked: "2940****211",
+        account_match_key: "2940****211",
+        account_holder_name: "Feysel",
+        is_default: true,
+      }),
+    );
+    saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 6,
+        account_number_masked: "0911223344",
+        account_match_key: "0911223344",
+        account_holder_name: "Matusala",
+        is_default: true,
+      }),
+    );
+  }
+
   function resetProviders(): void {
     mapPersistences.delete(ObservablePersistMMKVv4);
     businessProvider$.set({
@@ -77,6 +137,7 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
       activeBusinessId: null,
       activeBranchId: null,
     });
+    clearAccounts();
     clearTransactions();
     autoCategoryRuleProvider$.byId.set({});
     clearTransactionSourceSms();
@@ -87,6 +148,8 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     backing = createInMemoryMmkvStorage();
     configureMmkvFactory(() => backing);
     resetSmsServiceStateForTests();
+    resetNotificationServiceForTests();
+    mockNotifications.__resetNotificationsMock();
     resetProviders();
   });
 
@@ -132,7 +195,25 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     ).toBe(false);
   });
 
+  it("rejects SMS from banks with no registered Account", async () => {
+    // Only Cash Wallet exists; no CBE account registered
+    const internalRes = await processMessageInternal(sampleCbeCredit, "CBE", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+    });
+    expect(internalRes.status).toBe(ParseStatus.unregisteredBank);
+
+    const tx = await processMessage(sampleCbeCredit, "CBE", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+    });
+    expect(tx).toBeNull();
+    expect(getAllTransactions(DEFAULT_PREAUTH_BUSINESS_ID)).toHaveLength(0);
+  });
+
   it("filters out non-ledger Telebirr notices (ATM codes & airtime receipts) without persisting", async () => {
+    registerDefaultTestAccounts();
+
     const atmResult = await processMessage(sampleTelebirrAtmAuth, "Telebirr", {
       allowRemoteBankFetch: false,
       allowRemotePatternFetch: false,
@@ -156,6 +237,8 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
   });
 
   it("persists CBE Credit with Addis Ababa calendar buckets, FNV-1a fingerprint, and local source SMS", async () => {
+    registerDefaultTestAccounts();
+
     // 22:00 UTC is 01:00 next day in Africa/Addis_Ababa (UTC+3)
     const receivedAt = new Date("2026-11-20T22:00:00.000Z");
 
@@ -177,6 +260,7 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     expect(tx?.reference).toBe("v2-hfHCxzIrFFkAajkLwkVD");
     expect(tx?.current_balance).toBe(2695.27);
     expect(tx?.creditor).toBe("Abubeker Demissise Shewanega");
+    expect(tx?.owner_assignment_source).toBe(automaticOwnerAssignment);
     expect(tx?.source_type).toBe("sms");
     expect(tx?.source_message_id).toBe("msg-abc-999");
     expect(tx?.source_fingerprint).toHaveLength(16);
@@ -193,6 +277,8 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
   });
 
   it("parses CBE Transfer with VAT, service charge, DRRF, total amount, and numeric balance", async () => {
+    registerDefaultTestAccounts();
+
     const tx = await processMessage(sampleCbeTransfer, "CBE", {
       allowRemoteBankFetch: false,
       allowRemotePatternFetch: false,
@@ -210,6 +296,8 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
   });
 
   it("parses Dashen Bank Transfer with explicit reference and fees", async () => {
+    registerDefaultTestAccounts();
+
     const tx = await processMessage(sampleDashenTransfer, "DashenBank", {
       allowRemoteBankFetch: false,
       allowRemotePatternFetch: false,
@@ -226,6 +314,8 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
   });
 
   it("applies AutoCategoryRule matching from autoCategoryRuleProvider$", async () => {
+    registerDefaultTestAccounts();
+
     upsertAutoCategoryRule(
       createAutoCategoryRule({
         business_id: DEFAULT_PREAUTH_BUSINESS_ID,
@@ -245,7 +335,174 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     expect(selectedCategoryIds(tx!)).toEqual(["cat-sales-primary"]);
   });
 
+  it("matches phone/mask/greeting, binds dual-SIM sms_subscription_id, and falls back deterministically to is_default", async () => {
+    // 1. Two Telebirr accounts: primary (SIM 1 learned from greeting) & secondary (SIM 2)
+    const tbMain = saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 6,
+        account_number_masked: "0911223344",
+        account_match_key: "+251911223344",
+        account_holder_name: "Matusala",
+      }),
+    );
+    const tbStore = saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 6,
+        account_number_masked: "0922334455",
+        account_match_key: "0922334455",
+        account_holder_name: "Store Cashier",
+        sms_subscription_id: 2,
+      }),
+    );
+
+    // Explicit greeting "Dear Matusala" on SIM 1 binds sms_subscription_id = 1 to tbMain
+    const learnedTx = await processMessage(sampleTelebirrCredit, "127", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      sourceMessageId: "tb-learn-1",
+      sourceSubscriptionId: 1,
+    });
+    expect(learnedTx?.account_id).toBe(tbMain.id);
+    expect(learnedTx?.owner_assignment_source).toBe(automaticOwnerAssignment);
+    expect(accountProvider$.byId[tbMain.id].peek()?.sms_subscription_id).toBe(
+      1,
+    );
+
+    // Subsequent Telebirr SMS with generic greeting "Dear Customer" and counterparty 0911223344 on SIM 2
+    // routes to tbStore via dual-SIM sms_subscription_id = 2 rather than counterparty phone
+    const genericTelebirrOnSim2 =
+      "Dear Customer You have received ETB 300.00 from Matusala (251911223344) on 21/11/2026 10:00:00. Your transaction number is TB200300. Your current E-Money Account balance is ETB 800.00. Thank you for using telebirr.";
+    const sim2Tx = await processMessage(genericTelebirrOnSim2, "127", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      sourceMessageId: "tb-sim2-1",
+      sourceSubscriptionId: 2,
+    });
+    expect(sim2Tx?.account_id).toBe(tbStore.id);
+    expect(sim2Tx?.owner_account_number).toBe("0922334455");
+    expect(sim2Tx?.owner_assignment_source).toBe(automaticOwnerAssignment);
+
+    // 2. CBE accounts: generic SMS without account number falls back to is_default and records defaultOwnerAssignment
+    const cbeDefault = saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 1,
+        account_number_masked: "1***4623",
+        account_match_key: "1000123454623",
+        account_holder_name: "Matusala Abrha",
+        include_in_totals: false,
+        is_dormant: false,
+      }),
+    );
+    const cbeSecondary = saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 1,
+        account_number_masked: "1***9867",
+        account_match_key: "1000999999867",
+        account_holder_name: "Reserve Account",
+      }),
+    );
+
+    // Generic CBE message omitting explicit account number -> routes to cbeDefault with defaultOwnerAssignment
+    // and does NOT bind sms_subscription_id = 0 from a default fallback
+    const genericCbeCredited =
+      "Dear Customer, your Account has been credited with ETB 750.00 on 21/11/2026. Your Current Balance is ETB 3,500.00. Ref: CBE-DEF-1";
+    const defaultFallbackTx = await processMessage(genericCbeCredited, "CBE", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      messageDate: new Date("2026-11-21T10:00:00.000Z"),
+      sourceSubscriptionId: 0,
+      ports: {
+        config: {
+          getPatterns: async () => [
+            {
+              bankId: 1,
+              senderId: "CBE",
+              regex:
+                "credited\\s+with\\s+ETB\\s*(?<amount>[\\d,.]+).*?Current\\s+Balance\\s+is\\s+ETB\\s*(?<balance>[\\d,.]+).*?Ref:\\s*(?<reference>[A-Za-z0-9-]+)",
+              type: "CREDIT",
+              description: "CBE generic credit",
+              refRequired: true,
+              hasAccount: false,
+            },
+          ],
+        },
+      },
+    });
+    expect(defaultFallbackTx?.account_id).toBe(cbeDefault.id);
+    expect(defaultFallbackTx?.owner_account_number).toBe("1***4623");
+    expect(defaultFallbackTx?.owner_assignment_source).toBe(
+      defaultOwnerAssignment,
+    );
+    expect(
+      accountProvider$.byId[cbeDefault.id].peek()?.sms_subscription_id,
+    ).toBeNull();
+
+    // Masked suffix matching routes "1***9867" to cbeSecondary
+    const cbeToSecondary =
+      "Dear Customer You have received ETB 600.00 from account 1***8132 (Dawit) to your account 1***9867. Your current balance is ETB 1,600.00. Thanks for Banking with CBE. https://mbreciept.cbe.com.et/v2-SEC9867";
+    const maskMatchTx = await processMessage(cbeToSecondary, "CBE", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      messageDate: new Date("2026-11-21T11:00:00.000Z"),
+    });
+    expect(maskMatchTx?.account_id).toBe(cbeSecondary.id);
+    expect(maskMatchTx?.owner_assignment_source).toBe(automaticOwnerAssignment);
+  });
+
+  it("updates Account balance from newer Bank SMS current_balance while ignoring older SMS and preserving flags", async () => {
+    const cbeAcc = saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 1,
+        account_number_masked: "1***4623",
+        account_match_key: "1000123454623",
+        account_holder_name: "Matusala Abrha",
+        balance: 1000,
+        include_in_totals: false,
+        is_dormant: true,
+        sms_subscription_id: 1,
+      }),
+    );
+
+    // Newer SMS sets balance = 2695.27
+    await processMessage(sampleCbeCredit, "CBE", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      messageDate: new Date("2026-11-21T12:00:00.000Z"),
+    });
+
+    const afterNewer = accountProvider$.byId[cbeAcc.id].peek()!;
+    expect(afterNewer.balance).toBe(2695.27);
+    expect(afterNewer.balance_updated_at).toBe("2026-11-21T12:00:00.000Z");
+    expect(afterNewer.include_in_totals).toBe(false);
+    expect(afterNewer.is_dormant).toBe(true);
+    expect(afterNewer.is_default).toBe(true);
+    expect(afterNewer.sms_subscription_id).toBe(1);
+
+    // Older historical SMS (balance 41,472.68 on 2026-11-19) must NOT overwrite newer balance
+    await processMessage(sampleCbeTransfer, "CBE", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      messageDate: new Date("2026-11-19T12:00:00.000Z"),
+    });
+
+    const afterOlder = accountProvider$.byId[cbeAcc.id].peek()!;
+    expect(afterOlder.balance).toBe(2695.27);
+    expect(afterOlder.balance_updated_at).toBe("2026-11-21T12:00:00.000Z");
+  });
+
   it("handles onBackgroundMessage SmsBackgroundTaskData with canonical SIM lookup, notification, and dedup on catch-up", async () => {
+    registerDefaultTestAccounts();
+
     const notified: string[] = [];
     const timestamp = 1763647200000;
 
@@ -293,7 +550,76 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     expect(getAllTransactions(DEFAULT_PREAUTH_BUSINESS_ID)).toHaveLength(1);
   });
 
+  it("dispatches expo-notifications for regular Bank SMS and suppresses self-transfers between owned Accounts", async () => {
+    const cbeAcc = saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 1,
+        account_number_masked: "1***4623",
+        account_match_key: "1000123454623",
+        account_holder_name: "Matusala Abrha",
+      }),
+    );
+    saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 6,
+        account_number_masked: "0911223344",
+        account_match_key: "0911223344",
+        account_holder_name: "Matusala Abrha",
+      }),
+    );
+
+    // 1. Regular customer transfer dispatches expo-notifications alert without current_balance
+    const regularTx = await processMessage(sampleCbeCredit, "CBE", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      notifyUser: true,
+      messageDate: new Date("2026-11-21T09:00:00.000Z"),
+    });
+    expect(regularTx).toBeTruthy();
+    expect(mockNotifications.__mockNotificationState.scheduled).toHaveLength(1);
+    expect(mockNotifications.__mockNotificationState.scheduled[0]!.content.body).not.toContain(
+      "2,695.27",
+    );
+
+    mockNotifications.__resetNotificationsMock();
+
+    // 2. Self-transfer from owned CBE account to owned Telebirr account:
+    //    CBE debit arrives first (notification shown), then matching Telebirr credit arrives 2 mins later -> suppressed & CBE notification dismissed
+    const selfDebitSms =
+      "Dear Matusala Abrha You have successfully transferred ETB1,500.00 from account 1***4623 to account 0911223344 (Telebirr Matusala Abrha). Service charge of ETB 0.00 and VAT(15%) of ETB0.00 and Disaster Recovery(5%) of 0.00 with total of ETB1500.00 .Your current balance is ETB10,000.00. Thanks for Banking with CBE. https://mbreciept.cbe.com.et/v2-SELFDEBIT1";
+    const selfCreditSms =
+      "Dear Matusala Abrha You have received ETB 1,500.00 from Commercial Bank Of Ethiopia (1000123454623) on 21/11/2026 10:02:00. Your transaction number is TB-SELF-1. Your current E-Money Account balance is ETB 5,500.00. Thank you for using telebirr.";
+
+    const selfDebitTx = await processMessage(selfDebitSms, "CBE", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      notifyUser: true,
+      messageDate: new Date("2026-11-21T10:00:00.000Z"),
+    });
+    expect(selfDebitTx?.account_id).toBe(cbeAcc.id);
+    expect(mockNotifications.__mockNotificationState.scheduled).toHaveLength(1);
+
+    const selfCreditTx = await processMessage(selfCreditSms, "127", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      notifyUser: true,
+      messageDate: new Date("2026-11-21T10:02:00.000Z"),
+    });
+    expect(selfCreditTx).toBeTruthy();
+    // Telebirr self-transfer leg must NOT schedule a 2nd notification, and dismisses the CBE debit leg notification
+    expect(mockNotifications.__mockNotificationState.scheduled).toHaveLength(1);
+    expect(mockNotifications.__mockNotificationState.dismissed).toContain(
+      "tx:v2-SELFDEBIT1",
+    );
+  });
+
   it("enforces 3-stage deduplication and preserves manual ownership", async () => {
+    registerDefaultTestAccounts();
+
     const tx1 = await processMessage(sampleCbeCredit, "CBE", {
       allowRemoteBankFetch: false,
       allowRemotePatternFetch: false,
@@ -317,7 +643,8 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     expect(txDup).toBeNull();
     expect(getAllTransactions(DEFAULT_PREAUTH_BUSINESS_ID)).toHaveLength(1);
     expect(
-      getTransactionByReference("v2-hfHCxzIrFFkAajkLwkVD")?.owner_assignment_source,
+      getTransactionByReference("v2-hfHCxzIrFFkAajkLwkVD")
+        ?.owner_assignment_source,
     ).toBe(manualOwnerAssignment);
 
     // Stage 3 Dashen exact amount+balance duplicate with a different reference
@@ -343,7 +670,10 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     ).toHaveLength(1);
   });
 
-  it("creates balanced ATM Cash Wallet CREDIT counterpart for post-cutoff ATM withdrawals", async () => {
+  it("creates balanced ATM Cash Wallet CREDIT counterpart linked to Cash account_id and avoids duplicates on repeat ingestion", async () => {
+    registerDefaultTestAccounts();
+    const cashAcc = ensureCashAccount();
+
     const atmCutoffNow = new Date("2026-11-20T08:00:00.000Z");
     const atmTime = new Date("2026-11-20T09:00:00.000Z");
 
@@ -361,21 +691,39 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
       allowRemoteBankFetch: false,
       allowRemotePatternFetch: false,
       messageDate: atmTime,
+      sourceMessageId: "atm-msg-1",
       ports: { now: () => atmTime },
     });
 
     expect(withdrawal).toBeTruthy();
-    const cashLeg = getTransactionByReference(
-      buildAtmReference(withdrawal!.reference!),
-    );
+    const cashRef = buildAtmReference(withdrawal!.reference!);
+    const cashLeg = getTransactionByReference(cashRef);
     expect(cashLeg).toBeTruthy();
     expect(cashLeg?.bank_id).toBe(CASH_CONSTANTS.BANK_ID);
+    expect(cashLeg?.account_id).toBe(cashAcc.id);
     expect(cashLeg?.type).toBe("CREDIT");
     expect(cashLeg?.amount).toBe(1000);
     expect(cashLeg?.account_number).toBe(CASH_CONSTANTS.DEFAULT_ACCOUNT_NUMBER);
+
+    // Repeat ingestion with different messageId (same reference) must NOT duplicate cash_atm_ counterpart
+    const repeat = await processMessage(atmSms, "CBE", {
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      messageDate: atmTime,
+      sourceMessageId: "atm-msg-2",
+      ports: { now: () => atmTime },
+    });
+    expect(repeat).toBeNull();
+    expect(
+      getAllTransactions(DEFAULT_PREAUTH_BUSINESS_ID).filter(
+        (t) => t.reference === cashRef,
+      ),
+    ).toHaveLength(1);
   });
 
   it("queries inbox via syncBankSmsRange and persists catch-up cursor only when error-free", async () => {
+    registerDefaultTestAccounts();
+
     const queriedFilters: unknown[] = [];
     const start = new Date(1700000000000);
     const end = new Date(1700000100000);
@@ -454,7 +802,15 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
   });
 
   it("starts live ingestion with static listener port, wires AppState catch-up, and supports retryFailedParse", async () => {
-    let listenerCb: ((msg: { originatingAddress: string; body: string; timestamp: number }) => void) | null = null;
+    registerDefaultTestAccounts();
+
+    let listenerCb:
+      | ((msg: {
+          originatingAddress: string;
+          body: string;
+          timestamp: number;
+        }) => void)
+      | null = null;
     let appStateCb: ((state: AppStateStatus) => void) | null = null;
     const removed = { sms: false, appState: false };
     let serviceStarted = false;

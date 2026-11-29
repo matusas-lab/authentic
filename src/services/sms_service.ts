@@ -36,11 +36,19 @@ import {
   automaticOwnerAssignment,
   copyTransactionWith,
   createTransaction,
+  defaultOwnerAssignment,
   hasManualOwnerAssignment,
   normalizeCategoryIds,
   resolvePrimaryCategoryId,
 } from "../models/transaction";
 import { createTransactionSourceSmsRecord } from "../models/transaction_source_sms";
+import {
+  bindSmsSubscription,
+  ensureCashAccount,
+  getAccounts,
+  getAccountsForBank,
+  updateAccountBalanceFromSms,
+} from "../repositories/account_repository";
 import { findMatchingAutoCategoryRules } from "../repositories/auto_category_rule_repository";
 import {
   getActiveBranch,
@@ -54,6 +62,7 @@ import {
   upsertTransaction,
 } from "../repositories/transaction_repository";
 import { saveTransactionSourceSms } from "../repositories/transaction_source_sms_repository";
+import { resolveSmsOwnershipWithSource } from "../utils/account_identity";
 import {
   findBestBankForSenderAddress,
   normalizeBankSenderToken,
@@ -74,6 +83,14 @@ import {
 } from "../utils/sms_transaction_source";
 import { hasExactAmountAndBalanceDuplicate } from "../utils/transaction_duplicate_detector";
 import { getBanks } from "./bank_config_service";
+import {
+  dismissTransactionNotification,
+  showTransactionNotification,
+} from "./notification_service";
+import {
+  type CategoryLike,
+  transactionsToSuppress,
+} from "./self_transfer_notification_resolver";
 import { cleanSmsText, debugSms, getPatterns } from "./sms_config_services";
 
 // ============================================================================
@@ -113,6 +130,7 @@ export interface SmsIngestionPorts {
   notifier?: SmsNotifierPort;
   config?: SmsConfigPort;
   registeredAccounts?: readonly Account[];
+  categories?: readonly CategoryLike[];
   platformOS?: string;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
@@ -884,10 +902,8 @@ export async function hasRegisteredAccountForBank(
   bankId: number,
   registeredAccounts?: readonly Account[],
 ): Promise<boolean> {
-  if (registeredAccounts && registeredAccounts.length > 0) {
-    return registeredAccounts.some((account) => account.bank_id === bankId);
-  }
-  return true;
+  const accounts = registeredAccounts ?? getAccounts();
+  return accounts.some((account) => account.bank_id === bankId);
 }
 
 export function containsAny(text: string, values: readonly string[]): boolean {
@@ -1168,16 +1184,27 @@ export async function createCashTransactionForAtmWithdrawal(
 
   const cashReference = buildAtmReference(withdrawal.reference ?? "");
   if (!cashReference) return null;
-  if (existingTransactions.some((t) => t.reference === cashReference)) {
+  if (
+    existingTransactions.some((t) => t.reference === cashReference) ||
+    getTransactionByReference(cashReference, withdrawal.business_id) != null
+  ) {
     return null;
   }
 
-  const currentCashBalance = currentCashWalletBalance(existingTransactions);
+  const cashAccount = ensureCashAccount({
+    businessId: withdrawal.business_id,
+    branchId: withdrawal.branch_id,
+  });
+  const currentCashBalance = currentCashWalletBalance(existingTransactions, {
+    businessId: withdrawal.business_id,
+    branchId: withdrawal.branch_id,
+  });
   const nowIso = (ports?.now ?? (() => new Date()))().toISOString();
 
   const cashTransaction = createTransaction({
     business_id: withdrawal.business_id,
     branch_id: withdrawal.branch_id,
+    account_id: cashAccount.id,
     bank_id: CASH_CONSTANTS.BANK_ID,
     amount: withdrawal.amount,
     currency_code: withdrawal.currency_code,
@@ -1205,7 +1232,13 @@ export async function createCashTransactionForAtmWithdrawal(
 
 export function currentCashWalletBalance(
   existingTransactions: readonly Transaction[],
+  options?: { businessId?: string; branchId?: string | null },
 ): number {
+  const accountBase = getAccountsForBank(CASH_CONSTANTS.BANK_ID, {
+    ...options,
+    ensureCash: false,
+  }).reduce((sum, account) => sum + account.balance, 0.0);
+
   const txDelta = existingTransactions
     .filter((t) => t.bank_id === CASH_CONSTANTS.BANK_ID)
     .reduce((sum, transaction) => {
@@ -1214,7 +1247,7 @@ export function currentCashWalletBalance(
       return sum;
     }, 0.0);
 
-  return txDelta;
+  return accountBase + txDelta;
 }
 
 export async function isWithdrawalBeforeCashCutoff(
@@ -1363,7 +1396,7 @@ export async function captureTransactionSourceSms({
 export async function showTransactionNotificationUnlessSelfTransfer(
   transaction: Transaction,
   bank: Bank | null,
-  notifier?: SmsNotifierPort,
+  ports?: SmsIngestionPorts,
 ): Promise<void> {
   const previousTurn = _transactionNotificationTurn;
   let resolveCurrentTurn: () => void;
@@ -1375,7 +1408,52 @@ export async function showTransactionNotificationUnlessSelfTransfer(
 
   try {
     await previousTurn;
-    await notifier?.showTransactionNotification?.({ transaction, bank });
+
+    try {
+      const transactions = getAllTransactions(transaction.business_id);
+      const banks = await resolveBanks({
+        allowRemoteFetch: false,
+        ...(ports?.config ? { config: ports.config } : {}),
+      });
+      const accounts =
+        ports?.registeredAccounts ??
+        getAccounts({
+          businessId: transaction.business_id,
+          branchId: transaction.branch_id,
+        });
+      const categories = ports?.categories ?? [];
+      const suppressedTransactions = transactionsToSuppress({
+        transaction,
+        transactions,
+        banks,
+        accounts,
+        categories,
+      });
+
+      if (suppressedTransactions.length > 0) {
+        const dismissedKeys = new Set<string>();
+        for (const suppressed of suppressedTransactions) {
+          const key = suppressed.reference ?? suppressed.id;
+          if (dismissedKeys.has(key)) continue;
+          dismissedKeys.add(key);
+
+          if (ports?.notifier?.dismissTransactionNotification) {
+            await ports.notifier.dismissTransactionNotification(suppressed);
+          } else {
+            await dismissTransactionNotification(suppressed);
+          }
+        }
+        return;
+      }
+    } catch {
+      // Proceed to dispatch notification if self-transfer check fails
+    }
+
+    if (ports?.notifier?.showTransactionNotification) {
+      await ports.notifier.showTransactionNotification({ transaction, bank });
+    } else {
+      await showTransactionNotification({ transaction, bank });
+    }
   } finally {
     resolveCurrentTurn!();
   }
