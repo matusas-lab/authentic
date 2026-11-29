@@ -1,20 +1,22 @@
 /**
- * transaction-duplicate-detector.ts
+ * transaction_duplicate_detector.ts
  *
- * Pure duplicate detection utilities for SMS-parsed transactions.
- *
- * Responsibilities:
- *   - Real-time duplicate check (hasExactAmountAndBalanceDuplicate)
- *   - Dashen Bank account suffix building for dedup (buildDashenDeduplicationSuffixes)
- *   - Batch dedup planning with keeper selection and field merging
- *     (buildExactAmountAndBalanceDeduplicationPlans)
- *
+ * Pure duplicate detection utilities for SMS-parsed canonical `Transaction` records.
  * Zero side effects — all functions are pure (no storage reads/writes).
  *
  * Mirrors: app/lib/utils/transaction_duplicate_detector.dart
  */
 
-import { LegacyTransaction as Transaction } from "../models/transaction";
+import {
+  type Transaction,
+  copyTransactionWith,
+  displayReference,
+  hasManualOwnerAssignment,
+  normalizeCategoryIds,
+  resolvePrimaryCategoryId,
+  selectedCategoryIds,
+} from "../models/transaction";
+import { canonicalSmsReference } from "./sms_transaction_source";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -37,21 +39,13 @@ export type TransactionDeduplicationPlan = {
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 
-/**
- * Returns true if an existing transaction already matches the given
- * amount + balance + (optionally) account number for the same bank and type.
- *
- * Used for real-time Dashen duplicate detection during SMS parsing.
- *
- * Mirrors: `hasExactAmountAndBalanceDuplicate()`
- */
 export function hasExactAmountAndBalanceDuplicate(params: {
   bankId: number;
   type: string;
   amount: number;
-  currentBalance: string | null | undefined;
+  currentBalance: number | string | null | undefined;
   accountNumber: string | null | undefined;
-  existingTransactions: Transaction[];
+  existingTransactions: readonly Transaction[];
 }): boolean {
   const {
     bankId,
@@ -68,12 +62,13 @@ export function hasExactAmountAndBalanceDuplicate(params: {
   if (normalizedBalance === null) return false;
 
   for (const transaction of existingTransactions) {
-    if (transaction.bankId !== bankId) continue;
-    if ((transaction.type ?? "").trim().toUpperCase() !== normalizedType)
+    if (transaction.bank_id !== bankId) continue;
+    if ((transaction.type ?? "").trim().toUpperCase() !== normalizedType) {
       continue;
+    }
     if (Math.abs(transaction.amount - amount) > 0.0001) continue;
 
-    const existingBalance = _parseBalance(transaction.currentBalance);
+    const existingBalance = _parseBalance(transaction.current_balance);
     if (
       existingBalance === null ||
       Math.abs(existingBalance - normalizedBalance) > 0.0001
@@ -81,10 +76,9 @@ export function hasExactAmountAndBalanceDuplicate(params: {
       continue;
     }
 
-    // No account to match — amount + balance match is sufficient
     if (normalizedAccount === null) return true;
 
-    if (_normalizeAccount(transaction.accountNumber) === normalizedAccount) {
+    if (_normalizeAccount(transaction.account_number) === normalizedAccount) {
       return true;
     }
   }
@@ -92,12 +86,80 @@ export function hasExactAmountAndBalanceDuplicate(params: {
   return false;
 }
 
-/**
- * Builds the set of account suffixes used to match Dashen transactions
- * across canonical (3-digit) and legacy (4-digit) mask patterns.
- *
- * Mirrors: `buildDashenDeduplicationSuffixes()`
- */
+export function buildLegacySmsReferenceDeduplicationPlans(params: {
+  transactions: Iterable<Transaction>;
+  bankId?: number | null;
+}): TransactionDeduplicationPlan[] {
+  const { transactions, bankId } = params;
+  const groups = new Map<string, Transaction[]>();
+
+  for (const transaction of transactions) {
+    if (bankId != null && transaction.bank_id !== bankId) continue;
+    const canonicalRef = canonicalSmsReference({
+      bankId: transaction.bank_id,
+      storedReference: transaction.reference,
+    });
+    if (!canonicalRef) continue;
+    const type = (transaction.type ?? "").trim().toUpperCase();
+    if (!type) continue;
+
+    const key = [
+      transaction.business_id,
+      transaction.bank_id ?? "",
+      canonicalRef,
+      type,
+      transaction.amount.toFixed(4),
+    ].join("|");
+
+    const list = groups.get(key);
+    if (list) list.push(transaction);
+    else groups.set(key, [transaction]);
+  }
+
+  const plans: TransactionDeduplicationPlan[] = [];
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+
+    const scoped = group.filter(
+      (tx) => (tx.reference ?? "").trim() !== displayReference(tx),
+    );
+    const legacy = group.filter(
+      (tx) => (tx.reference ?? "").trim() === displayReference(tx),
+    );
+    if (scoped.length === 0 || legacy.length === 0) continue;
+
+    const owners = new Set(
+      group
+        .map((tx) => tx.owner_account_number?.trim())
+        .filter((v): v is string => Boolean(v && v.length > 0))
+        .map((v) => v.toUpperCase()),
+    );
+    const manualOwners = new Set(
+      group
+        .filter(hasManualOwnerAssignment)
+        .map((tx) => tx.owner_account_number?.trim())
+        .filter((v): v is string => Boolean(v && v.length > 0))
+        .map((v) => v.toUpperCase()),
+    );
+    if (manualOwners.size > 1 || (manualOwners.size === 0 && owners.size > 1)) {
+      continue;
+    }
+
+    const keeper = _selectLegacySmsKeeper(group);
+    const duplicates = group.filter((tx) => tx.id !== keeper.id);
+    if (duplicates.length === 0) continue;
+
+    plans.push({
+      keeper,
+      mergedKeeper: _mergeTransactions(keeper, group),
+      duplicates,
+      duplicateReferences: duplicates.map((t) => t.reference ?? ""),
+    });
+  }
+
+  return plans;
+}
+
 export function buildDashenDeduplicationSuffixes(params: {
   accountNumbers: Iterable<string>;
   transactionAccountNumbers?: Iterable<string | null | undefined>;
@@ -111,7 +173,6 @@ export function buildDashenDeduplicationSuffixes(params: {
   const suffixes = new Set<string>();
 
   if (normalizedAccounts.length > 0) {
-    // Count how many accounts share the same canonical suffix
     const canonicalCounts = new Map<string, number>();
     for (const account of normalizedAccounts) {
       const canonicalSuffix = _accountSuffix(
@@ -125,7 +186,6 @@ export function buildDashenDeduplicationSuffixes(params: {
       );
     }
 
-    // Only allow canonical fallback when there's a single account (no ambiguity)
     const allowCanonicalFallback = normalizedAccounts.length === 1;
 
     for (const account of normalizedAccounts) {
@@ -148,7 +208,6 @@ export function buildDashenDeduplicationSuffixes(params: {
 
   if (suffixes.size > 0) return suffixes;
 
-  // Fallback: derive suffixes from transaction account numbers
   for (const accountNumber of transactionAccountNumbers) {
     const canonicalSuffix = _accountSuffix(
       accountNumber,
@@ -166,13 +225,6 @@ export function buildDashenDeduplicationSuffixes(params: {
   return suffixes;
 }
 
-/**
- * Groups transactions by (amount + balance + account) and builds
- * deduplication plans: one keeper per cluster, with fields merged
- * from all duplicates, and a list of references to delete.
- *
- * Mirrors: `buildExactAmountAndBalanceDeduplicationPlans()`
- */
 export function buildExactAmountAndBalanceDeduplicationPlans(params: {
   bankId: number;
   type: string;
@@ -191,18 +243,18 @@ export function buildExactAmountAndBalanceDeduplicationPlans(params: {
   const normalizedType = type.trim().toUpperCase();
   const normalizedSuffix = _normalizeAccount(accountSuffix);
 
-  // Group by (accountKey | amount | balance)
   const groupedTransactions = new Map<string, Transaction[]>();
 
   for (const transaction of transactions) {
-    if (transaction.bankId !== bankId) continue;
-    if ((transaction.type ?? "").trim().toUpperCase() !== normalizedType)
+    if (transaction.bank_id !== bankId) continue;
+    if ((transaction.type ?? "").trim().toUpperCase() !== normalizedType) {
       continue;
+    }
 
-    const normalizedBalance = _parseBalance(transaction.currentBalance);
+    const normalizedBalance = _parseBalance(transaction.current_balance);
     if (normalizedBalance === null) continue;
 
-    const normalizedAccount = _normalizeAccount(transaction.accountNumber);
+    const normalizedAccount = _normalizeAccount(transaction.account_number);
 
     if (normalizedSuffix !== null) {
       if (normalizedAccount === null) {
@@ -237,16 +289,14 @@ export function buildExactAmountAndBalanceDeduplicationPlans(params: {
 
       const keeper = _selectKeeper(cluster);
       const mergedKeeper = _mergeTransactions(keeper, cluster);
-      const duplicates = cluster.filter(
-        (t) => t.reference !== keeper.reference,
-      );
+      const duplicates = cluster.filter((t) => t.id !== keeper.id);
       if (duplicates.length === 0) continue;
 
       plans.push({
         keeper,
         mergedKeeper,
         duplicates,
-        duplicateReferences: duplicates.map((t) => t.reference),
+        duplicateReferences: duplicates.map((t) => t.reference ?? ""),
       });
     }
   }
@@ -256,13 +306,10 @@ export function buildExactAmountAndBalanceDeduplicationPlans(params: {
 
 // ─── Private Helpers ──────────────────────────────────────────────────────────
 
-/**
- * Groups a flat list of transactions into time-window clusters.
- * Transactions within `DASHEN_DEDUPLICATION_WINDOW_MS` of the cluster
- * start time are considered the same cluster.
- *
- * Mirrors: `_clusterDuplicateCandidates()`
- */
+function _transactionTimeIso(tx: Transaction): string | null {
+  return tx.transaction_at ?? tx.sms_received_at ?? tx.captured_at;
+}
+
 function _clusterDuplicateCandidates(
   transactions: Transaction[],
 ): Transaction[][] {
@@ -277,7 +324,7 @@ function _clusterDuplicateCandidates(
   let clusterStartTime: Date | null = null;
 
   for (const transaction of sorted) {
-    const transactionTime = _parseTime(transaction.time);
+    const transactionTime = _parseTime(_transactionTimeIso(transaction));
 
     if (currentCluster.length === 0) {
       currentCluster = [transaction];
@@ -306,12 +353,8 @@ function _clusterDuplicateCandidates(
   return clusters;
 }
 
-/**
- * Picks the richest (most detailed) transaction from a cluster to keep.
- * Mirrors: `_selectKeeper()`
- */
 function _selectKeeper(transactions: Transaction[]): Transaction {
-  let keeper = transactions[0];
+  let keeper = transactions[0]!;
   for (const candidate of transactions.slice(1)) {
     if (_compareTransactionRichness(candidate, keeper) > 0) {
       keeper = candidate;
@@ -320,12 +363,34 @@ function _selectKeeper(transactions: Transaction[]): Transaction {
   return keeper;
 }
 
-/**
- * Returns positive if `left` is richer than `right`, negative if less rich, 0 if equal.
- * Richness is determined by: detail score → populated field count → text length → recency → reference.
- *
- * Mirrors: `_compareTransactionRichness()`
- */
+function _selectLegacySmsKeeper(transactions: Transaction[]): Transaction {
+  let keeper = transactions[0]!;
+  for (const candidate of transactions.slice(1)) {
+    if (_legacySmsKeeperScore(candidate) > _legacySmsKeeperScore(keeper)) {
+      keeper = candidate;
+    }
+  }
+  return keeper;
+}
+
+function _legacySmsKeeperScore(transaction: Transaction): number {
+  let score = _detailScore(transaction);
+  if (hasManualOwnerAssignment(transaction)) score += 10000;
+  if ((transaction.reference ?? "").trim() !== displayReference(transaction)) {
+    score += 100;
+  }
+  if (_hasText(transaction.owner_account_number)) score += 40;
+  if (_hasText(transaction.source_message_id)) score += 15;
+  if (
+    transaction.source_subscription_id != null &&
+    transaction.source_subscription_id >= 0
+  ) {
+    score += 10;
+  }
+  if (_hasText(transaction.source_fingerprint)) score += 5;
+  return score;
+}
+
 function _compareTransactionRichness(
   left: Transaction,
   right: Transaction,
@@ -340,29 +405,30 @@ function _compareTransactionRichness(
   const textLengthDiff = _textDataLength(left) - _textDataLength(right);
   if (textLengthDiff !== 0) return textLengthDiff;
 
-  const leftTime = _parseTime(left.time);
-  const rightTime = _parseTime(right.time);
+  const leftTime = _parseTime(_transactionTimeIso(left));
+  const rightTime = _parseTime(_transactionTimeIso(right));
   if (leftTime !== null && rightTime !== null) {
     return leftTime.getTime() - rightTime.getTime();
   }
   if (leftTime !== null) return 1;
   if (rightTime !== null) return -1;
 
-  return right.reference.localeCompare(left.reference);
+  return (right.reference ?? "").localeCompare(left.reference ?? "");
 }
 
 function _detailScore(transaction: Transaction): number {
   let score = 0;
+  if (hasManualOwnerAssignment(transaction)) score += 10000;
   if (_hasText(transaction.receiver)) score += 5;
   if (_hasText(transaction.creditor)) score += 5;
   if (_hasValue(transaction.vat)) score += 4;
-  if (_hasValue(transaction.serviceCharge)) score += 4;
-  if (_hasText(transaction.transactionLink)) score += 2;
-  if (_hasText(transaction.accountNumber)) score += 2;
-  if (_hasText(transaction.currentBalance)) score += 2;
+  if (_hasValue(transaction.service_charge)) score += 4;
+  if (_hasText(transaction.transaction_link)) score += 2;
+  if (_hasText(transaction.account_number)) score += 2;
+  if (_hasBalanceValue(transaction.current_balance)) score += 2;
   if (_hasText(transaction.status)) score += 1;
-  if (_hasText(transaction.time)) score += 1;
-  if (transaction.categoryId != null) score += 2;
+  if (_hasText(_transactionTimeIso(transaction))) score += 1;
+  if (transaction.category_id != null) score += 2;
   return score;
 }
 
@@ -370,14 +436,14 @@ function _populatedFieldCount(transaction: Transaction): number {
   let count = 0;
   if (_hasText(transaction.receiver)) count++;
   if (_hasText(transaction.creditor)) count++;
-  if (_hasText(transaction.transactionLink)) count++;
-  if (_hasText(transaction.accountNumber)) count++;
-  if (_hasText(transaction.currentBalance)) count++;
+  if (_hasText(transaction.transaction_link)) count++;
+  if (_hasText(transaction.account_number)) count++;
+  if (_hasBalanceValue(transaction.current_balance)) count++;
   if (_hasText(transaction.status)) count++;
-  if (_hasText(transaction.time)) count++;
+  if (_hasText(_transactionTimeIso(transaction))) count++;
   if (_hasValue(transaction.vat)) count++;
-  if (_hasValue(transaction.serviceCharge)) count++;
-  if (transaction.categoryId != null) count++;
+  if (_hasValue(transaction.service_charge)) count++;
+  if (transaction.category_id != null) count++;
   return count;
 }
 
@@ -385,74 +451,101 @@ function _textDataLength(transaction: Transaction): number {
   return [
     transaction.receiver,
     transaction.creditor,
-    transaction.transactionLink,
-    transaction.accountNumber,
-    transaction.currentBalance,
+    transaction.transaction_link,
+    transaction.account_number,
+    transaction.current_balance != null
+      ? String(transaction.current_balance)
+      : null,
     transaction.status,
-    transaction.time,
+    _transactionTimeIso(transaction),
   ].reduce<number>((sum, value) => sum + (value?.trim().length ?? 0), 0);
 }
 
-/**
- * Merges fields from all cluster members into the keeper.
- * Always picks the longer/richer value for text fields.
- * Accumulates category IDs from all duplicates.
- *
- * Mirrors: `_mergeTransactions()`
- */
 function _mergeTransactions(
   keeper: Transaction,
   transactions: Transaction[],
 ): Transaction {
-  let merged = { ...keeper };
+  let merged = keeper;
 
   for (const transaction of transactions) {
-    if (transaction.reference === keeper.reference) continue;
+    if (transaction.id === keeper.id) continue;
 
-    // Merge category IDs (deduplicated union)
-    const keeperIds: number[] = merged.selectedCategoryIds ?? [];
-    const candidateIds: number[] = transaction.selectedCategoryIds ?? [];
-    const mergedCategoryIds = [
-      ...keeperIds,
-      ...candidateIds.filter((id) => !keeperIds.includes(id)),
-    ];
+    const keeperIds = selectedCategoryIds(merged);
+    const candidateIds = selectedCategoryIds(transaction);
+    const mergedCategoryIds = normalizeCategoryIds({
+      ids: [...keeperIds, ...candidateIds],
+      primaryCategoryId: resolvePrimaryCategoryId({
+        categoryId: merged.category_id ?? transaction.category_id,
+        categoryIds: [...keeperIds, ...candidateIds],
+      }),
+    });
+    const nextCategoryId = resolvePrimaryCategoryId({
+      categoryId: merged.category_id ?? transaction.category_id,
+      categoryIds: mergedCategoryIds,
+    });
 
-    merged = {
-      ...merged,
-      creditor: _pickBetterText(merged.creditor, transaction.creditor),
-      receiver: _pickBetterText(merged.receiver, transaction.receiver),
-      time: _pickBetterText(merged.time, transaction.time),
-      status: _pickBetterText(merged.status, transaction.status),
-      currentBalance: _pickBetterText(
-        merged.currentBalance,
-        transaction.currentBalance,
+    const manualOwner = hasManualOwnerAssignment(merged)
+      ? merged
+      : hasManualOwnerAssignment(transaction)
+        ? transaction
+        : null;
+
+    merged = copyTransactionWith(merged, {
+      creditor: _pickBetterText(merged.creditor, transaction.creditor) ?? null,
+      receiver: _pickBetterText(merged.receiver, transaction.receiver) ?? null,
+      note: _pickBetterText(merged.note, transaction.note) ?? null,
+      transaction_at:
+        _pickBetterText(merged.transaction_at, transaction.transaction_at) ??
+        null,
+      status: _pickBetterText(merged.status, transaction.status) ?? null,
+      current_balance:
+        merged.current_balance ?? transaction.current_balance ?? null,
+      transaction_link:
+        _pickBetterText(
+          merged.transaction_link,
+          transaction.transaction_link,
+        ) ?? null,
+      account_number:
+        _pickBetterText(merged.account_number, transaction.account_number) ??
+        null,
+      owner_account_number:
+        manualOwner?.owner_account_number ??
+        _pickBetterText(
+          merged.owner_account_number,
+          transaction.owner_account_number,
+        ) ??
+        null,
+      owner_assignment_source:
+        manualOwner?.owner_assignment_source ??
+        _pickExistingText(
+          merged.owner_assignment_source,
+          transaction.owner_assignment_source,
+        ) ??
+        null,
+      category_id: nextCategoryId,
+      category_ids: mergedCategoryIds,
+      branch_id: merged.branch_id ?? transaction.branch_id ?? null,
+      service_charge:
+        _pickBetterNumber(merged.service_charge, transaction.service_charge) ??
+        null,
+      vat: _pickBetterNumber(merged.vat, transaction.vat) ?? null,
+      source_type:
+        _pickExistingText(merged.source_type, transaction.source_type) ?? null,
+      source_message_id:
+        _pickExistingText(
+          merged.source_message_id,
+          transaction.source_message_id,
+        ) ?? null,
+      source_fingerprint:
+        _pickExistingText(
+          merged.source_fingerprint,
+          transaction.source_fingerprint,
+        ) ?? merged.source_fingerprint,
+      source_subscription_id: _pickBetterSubscription(
+        merged.source_subscription_id,
+        transaction.source_subscription_id,
       ),
-      transactionLink: _pickBetterText(
-        merged.transactionLink,
-        transaction.transactionLink,
-      ),
-      accountNumber: _pickBetterText(
-        merged.accountNumber,
-        transaction.accountNumber,
-      ),
-      categoryId: merged.categoryId ?? transaction.categoryId,
-      selectedCategoryIds: mergedCategoryIds,
-      profileId: merged.profileId ?? transaction.profileId,
-      serviceCharge: _pickBetterNumber(
-        merged.serviceCharge,
-        transaction.serviceCharge,
-      ),
-      vat: _pickBetterNumber(merged.vat, transaction.vat),
-      sourceType: _pickBetterText(merged.sourceType, transaction.sourceType),
-      sourceMessageId: _pickBetterText(
-        merged.sourceMessageId,
-        transaction.sourceMessageId,
-      ),
-      sourceFingerprint: _pickBetterText(
-        merged.sourceFingerprint,
-        transaction.sourceFingerprint,
-      ),
-    };
+    });
   }
 
   return merged;
@@ -460,22 +553,25 @@ function _mergeTransactions(
 
 // ─── Micro Utilities ──────────────────────────────────────────────────────────
 
-function _parseBalance(raw: string | null | undefined): number | null {
+function _parseBalance(
+  raw: number | string | null | undefined,
+): number | null {
   if (raw == null) return null;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
   const cleaned = raw.trim().replace(/,/g, "");
   if (!cleaned) return null;
   const parsed = parseFloat(cleaned);
-  return isNaN(parsed) ? null : parsed;
+  return Number.isNaN(parsed) ? null : parsed;
 }
 
 function _parseTime(raw: string | null | undefined): Date | null {
   if (!_hasText(raw)) return null;
   const parsed = new Date(raw!.trim());
-  return isNaN(parsed.getTime()) ? null : parsed;
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 function _sortTime(transaction: Transaction): Date {
-  return _parseTime(transaction.time) ?? new Date(0);
+  return _parseTime(_transactionTimeIso(transaction)) ?? new Date(0);
 }
 
 function _normalizeAccount(raw: string | null | undefined): string | null {
@@ -507,6 +603,13 @@ function _pickBetterText(
     : current;
 }
 
+function _pickExistingText(
+  current: string | null | undefined,
+  candidate: string | null | undefined,
+): string | null | undefined {
+  return _hasText(current) ? current : candidate;
+}
+
 function _pickBetterNumber(
   current: number | null | undefined,
   candidate: number | null | undefined,
@@ -518,10 +621,23 @@ function _pickBetterNumber(
     : current;
 }
 
+function _pickBetterSubscription(
+  current: number | null | undefined,
+  candidate: number | null | undefined,
+): number | null {
+  if (current != null && current >= 0) return current;
+  if (candidate != null && candidate >= 0) return candidate;
+  return null;
+}
+
 function _hasText(value: string | null | undefined): boolean {
   return value != null && value.trim().length > 0;
 }
 
 function _hasValue(value: number | null | undefined): boolean {
   return value != null && Math.abs(value) > 0.0001;
+}
+
+function _hasBalanceValue(value: number | null | undefined): boolean {
+  return value != null && Number.isFinite(value);
 }

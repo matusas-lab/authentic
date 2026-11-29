@@ -1,140 +1,73 @@
 /**
- * sms-config.service.ts
+ * sms_config_services.ts
  *
  * SMS Pattern Configuration Manager.
- *
- * Responsibility:
- *   - Resolve the current SmsPattern[] for SMS parsing
- *   - Persist patterns locally via MMKV (fast key-value store)
- *   - Fetch fresh patterns from remote JSON endpoint
- *   - Fall back through: MMKV cache → Remote → Bundled asset
- *   - Background-sync remote patterns with in-flight dedup guard
- *   - Manual refresh for user-triggered updates
- *   - App-launch initialization (fetch only if nothing cached)
- *
- * Priority chain:
- *   1. MMKV cache (instant, offline-safe)
- *   2. Remote fetch (https://sms-parsing-visualizer.vercel.app/sms_patterns.json)
- *   3. Bundled asset (assets/sms_patterns.json — zero-network fallback)
- *
- * Remote URL is intentionally isolated to REMOTE_PATTERNS_URL below.
- * To swap to a Supabase Storage bucket, change only that constant.
+ * Priority chain: MMKV cache -> Remote fetch -> Bundled asset.
  */
 
 import sms_patterns from "@/assets/sms_patterns.json";
-import { Platform } from "../utils/platform";
 import { SmsPattern, parseSmsPattern } from "../models/sms_pattern";
+import { getMmkvStorage } from "../repositories/mmkv_persistence";
 
-// NOTE: Ensure your tsconfig.json has:
-//   "resolveJsonModule": true
-// and your path alias "@" points to the app root.
-
-// ─── Constants ────────────────────────────────────────────────────────────────
-
-/**
- * Remote SMS patterns endpoint.
- * Swap this constant to point to Supabase Storage when ready:
- * e.g. "https://<project>.supabase.co/storage/v1/object/public/config/sms_patterns.json"
- */
 const REMOTE_PATTERNS_URL =
   "https://sms-parsing-visualizer.vercel.app/sms_patterns.json";
 
 const REMOTE_FETCH_TIMEOUT_MS = 10_000;
 const CONNECTIVITY_CHECK_TIMEOUT_MS = 3_000;
-
-/** MMKV storage key for persisted patterns. */
 const MMKV_PATTERNS_KEY = "sms_patterns_cache";
 
-// ─── Storage Adapter (MMKV with safe in-memory fallback) ──────────────────────
+const BUNDLED_PATTERN_OVERRIDES = new Set<string>([
+  "4|dashen telebirr credit",
+  "4|dashen successful transfer to telebirr with fees and drrf (receipt url)",
+]);
 
-interface StorageInterface {
-  getString(key: string): string | null | undefined;
-  set(key: string, value: string): void;
-}
-
-let _storage: StorageInterface | null = null;
-function getStorage(): StorageInterface {
-  if (_storage) return _storage;
-
-  const isNative =
-    typeof (globalThis as any).HermesInternal !== "undefined" ||
-    typeof (globalThis as any).__fbBatchedBridge !== "undefined" ||
-    typeof (globalThis as any).nativeFabricUIManager !== "undefined";
-
-  if (isNative) {
-    try {
-      const dynamicRequire = (0, eval)("require");
-      const { createMMKV } = dynamicRequire("react-native-mmkv");
-      _storage = createMMKV({ id: "sms-config-storage" });
-      return _storage!;
-    } catch {
-      // Fallback below
-    }
-  }
-
-  const mem = new Map<string, string>();
-  _storage = {
-    getString: (key: string) => mem.get(key) ?? null,
-    set: (key: string, value: string) => {
-      mem.set(key, value);
-    },
-  };
-  return _storage;
-}
-
-// ─── In-flight Guard ──────────────────────────────────────────────────────────
-
-/**
- * Mirrors Total's static `_remoteConfigSyncInFlight` field.
- * Prevents duplicate concurrent background sync calls.
- */
 let _remoteConfigSyncInFlight: Promise<void> | null = null;
-
-// ─── Asset Patterns Cache ─────────────────────────────────────────────────────
-
-/**
- * Mirrors Total's `_assetPatternsCache` field.
- * In-memory cache so the bundled JSON is only read once per app session.
- */
 let _assetPatternsCache: SmsPattern[] | null = null;
 
-// ─── Private Helpers ──────────────────────────────────────────────────────────
+function getStorage() {
+  return getMmkvStorage("sms-config-storage");
+}
 
-/**
- * Loads SMS patterns from the bundled asset file.
- * Result is cached in-memory for the app session.
- *
- * Mirrors: `_loadAssetPatterns()`
- */
+function patternKey(pattern: SmsPattern): string {
+  return `${pattern.bankId}|${pattern.description.trim().toLowerCase()}`;
+}
+
+function applyBundledPatternOverrides(
+  storedPatterns: SmsPattern[],
+  bundledPatterns: SmsPattern[],
+): SmsPattern[] {
+  const merged = [...storedPatterns];
+  for (const bundled of bundledPatterns) {
+    const key = patternKey(bundled);
+    if (!BUNDLED_PATTERN_OVERRIDES.has(key)) continue;
+    const storedIndex = merged.findIndex((pattern) => patternKey(pattern) === key);
+    if (storedIndex < 0) {
+      merged.push(bundled);
+    } else {
+      merged[storedIndex] = bundled;
+    }
+  }
+  return merged;
+}
+
 async function _loadAssetPatterns(): Promise<SmsPattern[]> {
   if (_assetPatternsCache !== null) {
     return _assetPatternsCache;
   }
 
   try {
-    // sms_patterns is already a parsed JS object (resolved at build time by Metro).
-    // Map each raw item through parseSmsPattern so validation/defaults are applied
-    // consistently — same path as patterns coming from the remote endpoint.
     const raw = Array.isArray(sms_patterns)
       ? sms_patterns
       : ((sms_patterns as { patterns: unknown[] }).patterns ?? []);
 
     const patterns = (raw as Record<string, unknown>[]).map(parseSmsPattern);
     _assetPatternsCache = patterns;
-    // console.debug(`[SmsConfig] Loaded ${patterns.length} patterns from assets`);
     return patterns;
-  } catch (e) {
-    // console.debug(`[SmsConfig] Error loading asset patterns: ${e}`);
+  } catch {
     return [];
   }
 }
 
-/**
- * Checks whether the device has an active internet connection.
- * Uses expo-network for the connectivity check, then validates by reaching Google.
- *
- * Mirrors: `_hasInternetConnection()`
- */
 async function _hasInternetConnection(): Promise<boolean> {
   try {
     const controller = new AbortController();
@@ -154,27 +87,16 @@ async function _hasInternetConnection(): Promise<boolean> {
   }
 }
 
-/**
- * Parses a JSON string into SmsPattern[].
- * Handles three formats:
- *   1. A raw JSON array:     [ { bankId, ... }, ... ]
- *   2. A JSON object with a "patterns" key: { "patterns": [ ... ] }
- *   3. A JavaScript module export (e.g. `export default [...]` or `const x = [...]`)
- *      — strips the JS wrapper and parses the embedded JSON literal.
- *
- * Mirrors: `_parsePatternsFromJson()`
- */
 function _parsePatternsFromJson(body: string): SmsPattern[] {
   let normalizedBody = body.trim();
 
-  // Handle JS module format (e.g. from a .js CDN endpoint)
   if (
     normalizedBody.startsWith("export") ||
     normalizedBody.startsWith("const") ||
     normalizedBody.startsWith("var") ||
     normalizedBody.startsWith("let")
   ) {
-    const jsonMatch = /([\s\S]*\])|({[\s\S]*})/.exec(normalizedBody);
+    const jsonMatch = /(\[[\s\S]*\])|(\{[\s\S]*\})/.exec(normalizedBody);
     if (jsonMatch) {
       normalizedBody = jsonMatch[0];
     }
@@ -199,12 +121,6 @@ function _parsePatternsFromJson(body: string): SmsPattern[] {
   return [];
 }
 
-/**
- * Fetches SMS patterns from the remote endpoint.
- * Returns an empty array on any failure — callers decide how to handle.
- *
- * Mirrors: `_fetchRemotePatterns()`
- */
 async function _fetchRemotePatterns(): Promise<SmsPattern[]> {
   try {
     const controller = new AbortController();
@@ -219,148 +135,91 @@ async function _fetchRemotePatterns(): Promise<SmsPattern[]> {
     clearTimeout(timeout);
 
     if (!response.ok) {
-      // console.debug(
-      // `[SmsConfig] Remote fetch failed with status ${response.status}`,
-      // );
       return [];
     }
 
     const body = await response.text();
-    const patterns = _parsePatternsFromJson(body);
-    // console.debug(
-    // `[SmsConfig] Fetched ${patterns.length} patterns from remote`,
-    // );
-    return patterns;
-  } catch (e) {
-    // console.debug(`[SmsConfig] Exception fetching remote patterns: ${e}`);
+    return _parsePatternsFromJson(body);
+  } catch {
     return [];
   }
 }
 
-// ─── Internal Sync ────────────────────────────────────────────────────────────
-
-/**
- * The actual background sync implementation.
- * Fetches remote patterns and persists them if non-empty.
- *
- * Mirrors: `_syncRemoteConfig()`
- */
 async function _syncRemoteConfig(showError = false): Promise<void> {
   const hasInternet = await _hasInternetConnection();
   if (!hasInternet) {
-    // console.debug("[SmsConfig] No internet connection, skipping remote sync");
     return;
   }
 
   try {
-    const patterns = await _fetchRemotePatterns();
-    if (patterns.length > 0) {
+    const remotePatterns = await _fetchRemotePatterns();
+    if (remotePatterns.length > 0) {
+      const patterns = applyBundledPatternOverrides(
+        remotePatterns,
+        await _loadAssetPatterns(),
+      );
       await savePatterns(patterns);
-      // console.debug("[SmsConfig] Successfully synced remote config");
-    } else {
-      // console.debug("[SmsConfig] Remote sync returned empty patterns");
     }
-  } catch (e) {
-    // console.debug(`[SmsConfig] Error syncing remote config: ${e}`);
+  } catch (err) {
     if (showError) {
-      throw e;
+      throw err;
     }
   }
 }
 
-// ─── Public API ───────────────────────────────────────────────────────────────
-
-/**
- * Cleans/normalizes raw SMS text before processing.
- *
- * Currently only trims whitespace. The more aggressive JSON-based
- * sanitization (invisible character removal, whitespace normalization,
- * sentence boundary correction) is preserved as commented-out stubs
- * for future activation.
- *
- * Mirrors: `cleanSmsText()`
- */
 export function cleanSmsText(text: string): string {
   try {
-    // Future: uncomment for aggressive sanitization
-    // const jsonString = JSON.stringify(text);
-    // let cleaned = JSON.parse(jsonString) as string;
-    // cleaned = cleaned.replace(/\r/g, ' ');
-    // cleaned = cleaned.replace(/\s+/g, ' ');
-    // cleaned = cleaned.replace(/\.\s*([A-Z])/g, ' $1');
-    // return cleaned;
     return text.trim();
-  } catch (e) {
-    // console.debug(`[SmsConfig] JSON sanitization failed: ${e}`);
+  } catch {
     return text;
   }
 }
 
-/**
- * Debugging utility for raw SMS text inspection.
- * Uncomment the log lines below when diagnosing invisible character issues.
- *
- * Mirrors: `debugSms()`
- */
 export function debugSms(smsText: string): void {
-  // Uncomment to inspect raw SMS bytes when debugging invisible character issues:
-  // console.debug('[SmsConfig] Raw SMS (escaped):', JSON.stringify(smsText));
-  // console.debug('[SmsConfig] Code units:', [...smsText].map(c => c.codePointAt(0)));
-  void smsText; // prevent unused-variable lint warning
+  void smsText;
 }
 
-/**
- * Persists a list of SmsPatterns to MMKV, replacing any previously stored set.
- * Uses setMapAsync — stores the object array natively without manual JSON.stringify.
- *
- * Mirrors: `savePatterns()`
- *
- * Note: Total used SQLite batch insert with boolean→integer coercion.
- * react-native-mmkv-storage stores arrays/objects natively, so no coercion needed.
- */
 export async function savePatterns(patterns: SmsPattern[]): Promise<void> {
   getStorage().set(MMKV_PATTERNS_KEY, JSON.stringify(patterns));
 }
 
-/**
- * Returns the current list of SMS patterns using a priority chain:
- *   1. MMKV cache (instant, offline-safe)
- *   2. Remote fetch (only if `allowRemoteFetch` is true and internet is available)
- *   3. Bundled asset fallback (always available)
- *
- * Mirrors: `getPatterns()`
- */
 export async function getPatterns(
   allowRemoteFetch = true,
 ): Promise<SmsPattern[]> {
-  // 1. Try MMKV cache first
   const cachedJson = getStorage().getString(MMKV_PATTERNS_KEY);
   if (cachedJson) {
     try {
       const parsed = JSON.parse(cachedJson);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed as SmsPattern[];
+        return applyBundledPatternOverrides(
+          parsed as SmsPattern[],
+          await _loadAssetPatterns(),
+        );
       }
-    } catch (_) {}
+    } catch {
+      // Ignore malformed cache and re-resolve
+    }
   }
 
-  // 2. Try remote fetch
   if (allowRemoteFetch) {
     const hasInternet = await _hasInternetConnection();
     if (hasInternet) {
       try {
-        const patterns = await _fetchRemotePatterns();
-        if (patterns.length > 0) {
-          savePatterns(patterns);
+        const remotePatterns = await _fetchRemotePatterns();
+        if (remotePatterns.length > 0) {
+          const patterns = applyBundledPatternOverrides(
+            remotePatterns,
+            await _loadAssetPatterns(),
+          );
+          await savePatterns(patterns);
           return patterns;
         }
-      } catch (e) {
-        // console.debug(`[SmsConfig] Error fetching remote patterns: ${e}`);
+      } catch {
+        // Fallback to bundled asset
       }
     }
   }
 
-  // 3. Fallback: bundled asset
   const assetPatterns = await _loadAssetPatterns();
   if (assetPatterns.length > 0) {
     await savePatterns(assetPatterns);
@@ -368,15 +227,6 @@ export async function getPatterns(
   return assetPatterns;
 }
 
-/**
- * Background sync with in-flight deduplication.
- * If a sync is already running, returns the existing Promise instead of
- * starting a second concurrent fetch — mirrors Total's static field guard.
- *
- * Call this on app resume or after app launch to silently refresh patterns.
- *
- * Mirrors: `syncRemoteConfig()`
- */
 export function syncRemoteConfig(showError = false): Promise<void> {
   if (_remoteConfigSyncInFlight !== null) {
     return _remoteConfigSyncInFlight;
@@ -386,7 +236,6 @@ export function syncRemoteConfig(showError = false): Promise<void> {
   _remoteConfigSyncInFlight = sync;
 
   sync.finally(() => {
-    // Only clear the guard if this is still the same promise (not replaced)
     if (_remoteConfigSyncInFlight === sync) {
       _remoteConfigSyncInFlight = null;
     }
@@ -395,83 +244,60 @@ export function syncRemoteConfig(showError = false): Promise<void> {
   return sync;
 }
 
-/**
- * Manual user-triggered pattern refresh.
- * Throws if no internet or if remote returns 0 patterns.
- * Returns the count of patterns saved on success.
- *
- * Mirrors: `refreshPatternsFromInternet()`
- */
 export async function refreshPatternsFromInternet(): Promise<number> {
-  // console.debug("[SmsConfig] Manual SMS pattern refresh started");
-
   const hasInternet = await _hasInternetConnection();
   if (!hasInternet) {
-    // console.debug(
-    // "[SmsConfig] Manual SMS pattern refresh failed - no internet",
-    // );
     throw new Error("No internet connection. Connect and try again.");
   }
 
-  const patterns = await _fetchRemotePatterns();
-  if (patterns.length === 0) {
-    // console.debug(
-    // "[SmsConfig] Manual SMS pattern refresh failed - remote returned 0 patterns",
-    // );
+  const remotePatterns = await _fetchRemotePatterns();
+  if (remotePatterns.length === 0) {
     throw new Error("Could not download SMS patterns right now.");
   }
 
-  savePatterns(patterns);
-  // console.debug(
-  // `[SmsConfig] Manual SMS pattern refresh completed with ${patterns.length} patterns`,
-  // );
+  const patterns = applyBundledPatternOverrides(
+    remotePatterns,
+    await _loadAssetPatterns(),
+  );
+  await savePatterns(patterns);
   return patterns.length;
 }
 
-/**
- * App-launch pattern bootstrap.
- * Only fetches if MMKV has no cached patterns.
- * Returns true if internet is needed but not available (caller can show a warning).
- * Returns false in all other cases (success or graceful fallback).
- *
- * Mirrors: `initializePatterns()`
- */
 export async function initializePatterns(): Promise<boolean> {
-  // Patterns already exist — no sync on launch (sync happens on explicit refresh)
   const cachedJson = getStorage().getString(MMKV_PATTERNS_KEY);
   if (cachedJson) {
     try {
       const parsed = JSON.parse(cachedJson);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return false; // No internet needed, we have cached patterns
+        return false;
       }
-    } catch (_) {}
+    } catch {
+      // Fall through to remote/asset init
+    }
   }
 
-  // No patterns stored — need to fetch
   const hasInternet = await _hasInternetConnection();
   if (!hasInternet) {
-    return true; // Internet needed but not available — caller shows a warning
+    return true;
   }
 
-  // Fetch and save
   try {
-    const patterns = await _fetchRemotePatterns();
-    if (patterns.length > 0) {
+    const remotePatterns = await _fetchRemotePatterns();
+    if (remotePatterns.length > 0) {
+      const patterns = applyBundledPatternOverrides(
+        remotePatterns,
+        await _loadAssetPatterns(),
+      );
       await savePatterns(patterns);
-      return false; // Success
+      return false;
     }
 
-    // Remote returned empty — fallback to bundled asset
     const assetPatterns = await _loadAssetPatterns();
     if (assetPatterns.length > 0) {
       await savePatterns(assetPatterns);
     }
     return false;
-  } catch (e) {
-    // console.debug(`[SmsConfig] Error initializing patterns: ${e}`);
-
-    // Fallback to bundled asset
+  } catch {
     const assetPatterns = await _loadAssetPatterns();
     if (assetPatterns.length > 0) {
       await savePatterns(assetPatterns);

@@ -1,61 +1,32 @@
 /**
  * Bank Configuration & Synchronization Service
- **/
+ */
 
 import bank_patterns from "@/assets/banks.json";
 import { CASH_CONSTANTS as CashConstants } from "../constants/cash_constants";
 import {
-  LegacyBank as Bank,
-  createLegacyBank as createBank,
-  parseLegacyBank as parseBank,
+  type Bank,
+  createBank,
+  parseBankColors,
+  parseBankFromJson,
+  parseBankSenderIds,
 } from "../models/bank";
-
-// ============================================================================
-// Database & Options Types (Expo SQLite compatible)
-// ============================================================================
-
-export interface DatabaseClient {
-  getAllAsync<T>(query: string, params?: any[]): Promise<T[]>;
-  runAsync(
-    query: string,
-    params?: any[],
-  ): Promise<{ changes: number; lastInsertRowId: number }>;
-  withTransactionAsync<T>(task: () => Promise<T>): Promise<T>;
-}
-
-export interface BankDbRow {
-  id: number;
-  name: string;
-  shortName: string;
-  codes: string; // JSON string
-  image: string;
-  maskPattern: number | null;
-  uniformMasking: number | null; // 1 or 0
-  simBased: number | null; // 1 or 0
-  colors: string | null; // JSON string
-}
+import { getMmkvStorage } from "../repositories/mmkv_persistence";
 
 export interface GetBanksOptions {
   allowRemoteFetch?: boolean;
-  db?: DatabaseClient;
   bundledJson?: unknown;
 }
 
 export interface SyncRemoteConfigOptions {
   showError?: boolean;
-  db?: DatabaseClient;
 }
 
 export interface InitializeBanksOptions {
-  db?: DatabaseClient;
   bundledJson?: unknown;
 }
 
-// ============================================================================
-// Class State & Constants (matching lines 11–20 of Total's bankconfigservice.dart)
-// ============================================================================
-
-const banksAssetPath = "assets/banks.json";
+const MMKV_BANKS_KEY = "banks_config_cache";
 const mpesaBankId = 8;
 const apolloBankId = 36;
 const cbeBirrBankId = 37;
@@ -66,73 +37,64 @@ const canonicalLocalBankImages: Record<number, string> = {
 };
 let assetBanksCache: Bank[] | null = null;
 
-// ============================================================================
-// Method 1: filterCashBanks (lines 22–28)
-// ============================================================================
-export function filterCashBanks(banks: Bank[]): Bank[] {
+function getStorage() {
+  return getMmkvStorage("bank-config-storage");
+}
+
+export function filterCashBanks(banks: readonly Bank[]): Bank[] {
   return banks.filter(
     (bank) => bank.id !== CashConstants.BANK_ID && !retiredBankIds.has(bank.id),
   );
 }
 
-// ============================================================================
-// Method 2: isMpesaBank (lines 30–36)
-// ============================================================================
 export function isMpesaBank(bank: Bank): boolean {
   const token =
-    `${bank.name} ${bank.shortName} ${bank.codes.join(" ")} ${bank.image}`
+    `${bank.name} ${bank.short_name} ${parseBankSenderIds(bank).join(" ")} ${bank.logo_url ?? ""}`
       .toLowerCase()
       .replace(/[^a-z0-9]/g, "");
   return token.includes("mpesa");
 }
 
-// ============================================================================
-// Method 3: canonicalMpesaBank (lines 38–50)
-// ============================================================================
 export function canonicalMpesaBank(): Bank {
   return createBank({
     id: mpesaBankId,
+    code: "MPESA",
     name: "M Pesa",
-    shortName: "MPESA",
-    codes: ["MPESA"],
-    image: "assets/images/mpesa.png",
-    maskPattern: 0,
-    uniformMasking: false,
-    simBased: true,
+    short_name: "MPESA",
+    sender_ids: ["MPESA"],
+    logo_url: "assets/images/mpesa.png",
+    mask_pattern: 0,
+    uniform_masking: false,
+    sim_based: true,
     colors: ["#00a859", "#ffffff"],
   });
 }
 
-// ============================================================================
-// Method 4: withCanonicalLocalBankImage (lines 52–66)
-// ============================================================================
 export function withCanonicalLocalBankImage(bank: Bank): Bank {
   const canonicalImage = canonicalLocalBankImages[bank.id];
-  if (canonicalImage == null || bank.image === canonicalImage) return bank;
+  if (canonicalImage == null || bank.logo_url === canonicalImage) return bank;
   return createBank({
     id: bank.id,
+    code: bank.code,
     name: bank.name,
-    shortName: bank.shortName,
-    codes: bank.codes,
-    image: canonicalImage,
-    maskPattern: bank.maskPattern,
-    uniformMasking: bank.uniformMasking,
-    simBased: bank.simBased,
+    short_name: bank.short_name,
+    sender_ids: bank.sender_ids,
+    logo_url: canonicalImage,
+    mask_pattern: bank.mask_pattern,
+    uniform_masking: bank.uniform_masking,
+    sim_based: bank.sim_based,
     colors: bank.colors,
+    is_active: bank.is_active,
+    created_at: bank.created_at,
+    updated_at: bank.updated_at,
   });
 }
 
-// ============================================================================
-// Method 5: applyCanonicalLocalBankImages (lines 68–70)
-// ============================================================================
-export function applyCanonicalLocalBankImages(banks: Bank[]): Bank[] {
+export function applyCanonicalLocalBankImages(banks: readonly Bank[]): Bank[] {
   return banks.map(withCanonicalLocalBankImage);
 }
 
-// ============================================================================
-// Method 6: sameStringList (lines 72–78)
-// ============================================================================
-export function sameStringList(a: string[], b: string[]): boolean {
+export function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[i]) return false;
@@ -140,12 +102,9 @@ export function sameStringList(a: string[], b: string[]): boolean {
   return true;
 }
 
-// ============================================================================
-// Method 7: mergeStringLists (lines 80–99)
-// ============================================================================
 export function mergeStringLists(
-  primary: string[],
-  fallback: string[],
+  primary: readonly string[],
+  fallback: readonly string[],
 ): string[] {
   const merged: string[] = [];
 
@@ -167,32 +126,36 @@ export function mergeStringLists(
   return merged;
 }
 
-// ============================================================================
-// Method 8: mergeBankDefinition (lines 101–115)
-// ============================================================================
 export function mergeBankDefinition(existing: Bank, asset: Bank): Bank {
   return createBank({
     id: existing.id,
+    code: existing.code.trim().length > 0 ? existing.code : asset.code,
     name: existing.name.trim().length > 0 ? existing.name : asset.name,
-    shortName:
-      existing.shortName.trim().length > 0
-        ? existing.shortName
-        : asset.shortName,
-    codes: mergeStringLists(existing.codes, asset.codes),
-    image: existing.image.trim().length > 0 ? existing.image : asset.image,
-    maskPattern: existing.maskPattern ?? asset.maskPattern,
-    uniformMasking: existing.uniformMasking ?? asset.uniformMasking,
-    simBased: existing.simBased ?? asset.simBased,
+    short_name:
+      existing.short_name.trim().length > 0
+        ? existing.short_name
+        : asset.short_name,
+    sender_ids: mergeStringLists(
+      parseBankSenderIds(existing),
+      parseBankSenderIds(asset),
+    ),
+    logo_url:
+      (existing.logo_url ?? "").trim().length > 0
+        ? existing.logo_url
+        : asset.logo_url,
+    mask_pattern: existing.mask_pattern ?? asset.mask_pattern,
+    uniform_masking: existing.uniform_masking ?? asset.uniform_masking,
+    sim_based: existing.sim_based ?? asset.sim_based,
     colors: existing.colors ?? asset.colors,
+    is_active: existing.is_active,
+    created_at: existing.created_at,
+    updated_at: existing.updated_at,
   });
 }
 
-// ============================================================================
-// Method 9: mergeAssetBankDefinitions (lines 117–129)
-// ============================================================================
 export function mergeAssetBankDefinitions(
-  banks: Bank[],
-  assetBanks: Bank[],
+  banks: readonly Bank[],
+  assetBanks: readonly Bank[],
 ): Bank[] {
   const mergedById = new Map<number, Bank>();
   for (const bank of banks) {
@@ -208,27 +171,22 @@ export function mergeAssetBankDefinitions(
   return Array.from(mergedById.values());
 }
 
-// ============================================================================
-// Method 10: sameBanks (lines 131–141)
-// ============================================================================
 export function sameBanks(a: Bank, b: Bank): boolean {
   return (
     a.id === b.id &&
+    a.code === b.code &&
     a.name === b.name &&
-    a.shortName === b.shortName &&
-    sameStringList(a.codes, b.codes) &&
-    a.image === b.image &&
-    a.maskPattern === b.maskPattern &&
-    a.uniformMasking === b.uniformMasking &&
-    a.simBased === b.simBased &&
-    sameStringList(a.colors ?? [], b.colors ?? [])
+    a.short_name === b.short_name &&
+    sameStringList(parseBankSenderIds(a), parseBankSenderIds(b)) &&
+    a.logo_url === b.logo_url &&
+    a.mask_pattern === b.mask_pattern &&
+    a.uniform_masking === b.uniform_masking &&
+    a.sim_based === b.sim_based &&
+    sameStringList(parseBankColors(a), parseBankColors(b))
   );
 }
 
-// ============================================================================
-// Method 11: sameBankLists (lines 143–153)
-// ============================================================================
-export function sameBankLists(a: Bank[], b: Bank[]): boolean {
+export function sameBankLists(a: readonly Bank[], b: readonly Bank[]): boolean {
   if (a.length !== b.length) return false;
   const banksByIdA = new Map<number, Bank>();
   for (const bank of a) banksByIdA.set(bank.id, bank);
@@ -243,11 +201,8 @@ export function sameBankLists(a: Bank[], b: Bank[]): boolean {
   return true;
 }
 
-// ============================================================================
-// Method 12: normalizeKnownBankAliases (lines 155–189)
-// ============================================================================
-export function normalizeKnownBankAliases(banks: Bank[]): Bank[] {
-  if (banks.length === 0) return banks;
+export function normalizeKnownBankAliases(banks: readonly Bank[]): Bank[] {
+  if (banks.length === 0) return [];
   const normalized = [...banks];
   const mpesaByIdIndex = normalized.findIndex(
     (bank) => bank.id === mpesaBankId,
@@ -256,7 +211,7 @@ export function normalizeKnownBankAliases(banks: Bank[]): Bank[] {
     return applyCanonicalLocalBankImages(normalized);
   }
 
-  const bankAtMpesaId = normalized[mpesaByIdIndex];
+  const bankAtMpesaId = normalized[mpesaByIdIndex]!;
   if (isMpesaBank(bankAtMpesaId)) {
     return applyCanonicalLocalBankImages(normalized);
   }
@@ -265,28 +220,26 @@ export function normalizeKnownBankAliases(banks: Bank[]): Bank[] {
     (bank) => bank.id !== mpesaBankId && isMpesaBank(bank),
   );
   const source =
-    mpesaAliasIndex >= 0 ? normalized[mpesaAliasIndex] : canonicalMpesaBank();
+    mpesaAliasIndex >= 0 ? normalized[mpesaAliasIndex]! : canonicalMpesaBank();
 
   normalized[mpesaByIdIndex] = createBank({
     id: mpesaBankId,
+    code: source.code,
     name: source.name,
-    shortName: source.shortName,
-    codes: source.codes,
-    image: source.image,
-    maskPattern: source.maskPattern,
-    uniformMasking: source.uniformMasking,
-    simBased: source.simBased,
+    short_name: source.short_name,
+    sender_ids: source.sender_ids,
+    logo_url: source.logo_url,
+    mask_pattern: source.mask_pattern,
+    uniform_masking: source.uniform_masking,
+    sim_based: source.sim_based,
     colors: source.colors,
   });
 
   return applyCanonicalLocalBankImages(normalized);
 }
 
-// ============================================================================
-// Method 13: loadAssetBanks (lines 191–207)
-// ============================================================================
 export async function loadAssetBanks(bundledJson?: unknown): Promise<Bank[]> {
-  if (assetBanksCache != null) {
+  if (bundledJson == null && assetBanksCache != null) {
     return assetBanksCache;
   }
 
@@ -298,127 +251,78 @@ export async function loadAssetBanks(bundledJson?: unknown): Promise<Bank[]> {
           ? bundledJson
           : JSON.stringify(bundledJson);
     } else {
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        // const asset = require("../assets/banks.json");
-        const asset = bank_patterns["banks"];
-        // const smsAsset = sms_patterns["patterns"];
-
-        body = typeof asset === "string" ? asset : JSON.stringify(asset);
-        // console.log("sms patterns: ", asset);
-      } catch {
-        console.warn(`debug: Could not find ${banksAssetPath}`);
-      }
+      const asset = bank_patterns["banks"];
+      body = typeof asset === "string" ? asset : JSON.stringify(asset);
     }
 
     const banks = normalizeKnownBankAliases(
       filterCashBanks(parseBanksFromJson(body)),
     );
-    assetBanksCache = banks;
-    console.log(`debug: Loaded ${banks.length} banks from assets`);
+    if (bundledJson == null) {
+      assetBanksCache = banks;
+    }
     return banks;
-  } catch (e) {
-    console.log(`debug: Error loading asset banks: ${e}`);
+  } catch {
     return [];
   }
 }
 
-// ============================================================================
-// Method 14: getBanks (lines 209–276)
-// ============================================================================
 export async function getBanks(options?: GetBanksOptions): Promise<Bank[]> {
   const allowRemoteFetch = options?.allowRemoteFetch ?? true;
-  const db = options?.db;
 
-  // First, try to load from database
-  if (db) {
+  // 1. Try cached MMKV banks merged with bundled assets
+  const cachedRaw = getStorage().getString(MMKV_BANKS_KEY);
+  if (cachedRaw) {
     try {
-      const maps = await db.getAllAsync<BankDbRow>("SELECT * FROM banks");
-      if (maps.length > 0) {
-        const parsedBanks = maps.map((map) => {
-          let parsedCodes: string[] = [];
-          try {
-            const decoded = JSON.parse(map.codes);
-            if (Array.isArray(decoded)) parsedCodes = decoded.map(String);
-          } catch { }
-
-          let parsedColors: string[] | null = null;
-          if (map.colors != null) {
-            try {
-              const decoded = JSON.parse(map.colors);
-              console.log("decoded: ", decoded);
-              if (Array.isArray(decoded)) parsedColors = decoded.map(String);
-            } catch { }
-          }
-
-          return parseBank({
-            id: map.id,
-            name: map.name,
-            shortName: map.shortName,
-            codes: parsedCodes,
-            image: map.image,
-            maskPattern: map.maskPattern,
-            uniformMasking:
-              map.uniformMasking == null ? null : map.uniformMasking === 1,
-            simBased: map.simBased == null ? null : map.simBased === 1,
-            colors: parsedColors,
-          });
-        });
-
+      const parsedBanks = parseBanksFromJson(cachedRaw);
+      if (parsedBanks.length > 0) {
         const filteredBanks = filterCashBanks(parsedBanks);
         const normalizedBanks = normalizeKnownBankAliases(filteredBanks);
         const assetBanks = await loadAssetBanks(options?.bundledJson);
         const banks = normalizeKnownBankAliases(
           mergeAssetBankDefinitions(normalizedBanks, assetBanks),
         );
-
         if (
           !sameBankLists(filteredBanks, banks) ||
           filteredBanks.length !== parsedBanks.length
         ) {
-          await saveBanks(banks, db);
+          await saveBanks(banks);
         }
-        console.log(`debug: Loaded ${banks.length} banks from database`);
         return banks;
       }
-    } catch (e) {
-      console.log(`debug: Error parsing stored banks: ${e}`);
-      // Fall through to fetch from remote
+    } catch {
+      // Fall through to remote/assets
     }
   }
 
+  // 2. Try remote fetch when allowed
   if (allowRemoteFetch) {
-    // If not in database, try to fetch from remote (only if internet available)
     const hasInternet = await hasInternetConnection();
     if (hasInternet) {
       try {
-        const banks = await fetchRemoteBanks();
-        if (banks.length > 0) {
-          if (db) await saveBanks(banks, db);
-          return banks;
+        const remoteBanks = await fetchRemoteBanks();
+        if (remoteBanks.length > 0) {
+          const assetBanks = await loadAssetBanks(options?.bundledJson);
+          const merged = normalizeKnownBankAliases(
+            mergeAssetBankDefinitions(remoteBanks, assetBanks),
+          );
+          await saveBanks(merged);
+          return merged;
         }
-      } catch (e) {
-        console.log(`debug: Error fetching remote banks: ${e}`);
+      } catch {
+        // Fallback to assets
       }
-    } else {
-      console.log("debug: No internet connection, cannot fetch remote banks");
     }
   }
 
-  // Fallback to asset list if no banks found
-  console.log("debug: No banks available, using assets");
+  // 3. Fallback to bundled asset list
   const assetBanks = await loadAssetBanks(options?.bundledJson);
-  // if (assetBanks.length > 0 && db) {
   if (assetBanks.length > 0) {
-    // console.log("Asset Banks: ", assetBanks);
-    await saveBanks(assetBanks, db);
+    await saveBanks(assetBanks);
   }
   return assetBanks;
 }
 
-// ============================================================================
-// Method 15: hasInternetConnection (lines 278–298)
-// ============================================================================
 export async function hasInternetConnection(): Promise<boolean> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 3000);
@@ -429,17 +333,13 @@ export async function hasInternetConnection(): Promise<boolean> {
       signal: controller.signal,
     });
     return response.status === 200 || response.ok;
-  } catch (e) {
-    console.log(`debug: Error checking connectivity: ${e}`);
+  } catch {
     return false;
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
-// ============================================================================
-// Method 16: parseBanksFromJson (lines 300–326)
-// ============================================================================
 export function parseBanksFromJson(body: string): Bank[] {
   let normalizedBody = body.trim();
   if (
@@ -455,28 +355,29 @@ export function parseBanksFromJson(body: string): Bank[] {
   }
 
   try {
-
-    const jsonData = JSON.parse(normalizedBody);
-    // console.log('bank config json body - bank only', JSON.stringify(jsonData));
+    const jsonData: unknown = JSON.parse(normalizedBody);
     if (Array.isArray(jsonData)) {
-      return jsonData.map((item) => parseBank(item as Record<string, any>));
+      return jsonData.map((item) =>
+        parseBankFromJson(item as Record<string, unknown>),
+      );
     }
     if (
       jsonData &&
       typeof jsonData === "object" &&
-      Array.isArray(jsonData["banks"])
+      "banks" in jsonData &&
+      Array.isArray((jsonData as Record<string, unknown>)["banks"])
     ) {
-      const banksList = jsonData["banks"] as any[];
-      return banksList.map((item) => parseBank(item as Record<string, any>));
+      const banksList = (jsonData as { banks: Record<string, unknown>[] })
+        .banks;
+      return banksList.map((item) => parseBankFromJson(item));
     }
-  } catch { }
+  } catch {
+    // Ignore invalid JSON
+  }
 
   return [];
 }
 
-// ============================================================================
-// Method 17: fetchRemoteBanks (lines 328–350)
-// ============================================================================
 export async function fetchRemoteBanks(): Promise<Bank[]> {
   const url = "https://sms-parsing-visualizer.vercel.app/banks.json";
   const controller = new AbortController();
@@ -490,144 +391,85 @@ export async function fetchRemoteBanks(): Promise<Bank[]> {
 
     if (response.status === 200) {
       const responseText = await response.text();
-      const banks = normalizeKnownBankAliases(
+      return normalizeKnownBankAliases(
         filterCashBanks(parseBanksFromJson(responseText)),
       );
-
-      // console.log(`debug: Fetched ${parseBanksFromJson(responseText)} banks from remote`);
-      // console.log(`debug: Fetched ${banks.length} banks from remote`);
-      return banks;
-    } else {
-      console.log(`debug: Remote fetch failed with status ${response.status}`);
-      return [];
     }
-  } catch (e) {
-    console.log(`debug: Exception fetching remote banks: ${e}`);
+    return [];
+  } catch {
     return [];
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
-// ============================================================================
-// Method 18: saveBanks (lines 352–379)
-// ============================================================================
-export async function saveBanks(
-  banks: Bank[],
-  db?: DatabaseClient,
-): Promise<void> {
-  if (!db) {
-    console.log(
-      `debug: No database provided, skipping save of ${banks.length} banks`,
-    );
-    return;
-  }
-
-  // Clear existing banks and insert new ones
-  await db.withTransactionAsync(async () => {
-    await db.runAsync("DELETE FROM banks");
-
-    for (const bank of banks) {
-      await db.runAsync(
-        `INSERT OR REPLACE INTO banks (
-          id, name, shortName, codes, image, maskPattern, uniformMasking, simBased, colors
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          bank.id,
-          bank.name,
-          bank.shortName,
-          JSON.stringify(bank.codes),
-          bank.image,
-          bank.maskPattern,
-          bank.uniformMasking == null ? null : bank.uniformMasking ? 1 : 0,
-          bank.simBased == null ? null : bank.simBased ? 1 : 0,
-          bank.colors != null ? JSON.stringify(bank.colors) : null,
-        ],
-      );
-    }
-  });
-
-  console.log(`debug: Saved ${banks.length} banks to database`);
+export async function saveBanks(banks: readonly Bank[]): Promise<void> {
+  getStorage().set(MMKV_BANKS_KEY, JSON.stringify(banks));
 }
 
-// ============================================================================
-// Method 19: syncRemoteConfig (lines 381–403)
-// ============================================================================
 export async function syncRemoteConfig(
   options?: SyncRemoteConfigOptions,
 ): Promise<void> {
   const hasInternet = await hasInternetConnection();
   if (!hasInternet) {
-    console.log("debug: No internet connection, skipping remote sync");
     return;
   }
 
   try {
-    const banks = await fetchRemoteBanks();
-    if (banks.length > 0) {
-      if (options?.db) {
-        await saveBanks(banks, options.db);
-      }
-      console.log("debug: Successfully synced remote banks config");
-    } else {
-      console.log("debug: Remote sync returned empty banks");
+    const remoteBanks = await fetchRemoteBanks();
+    if (remoteBanks.length > 0) {
+      const assetBanks = await loadAssetBanks();
+      const merged = normalizeKnownBankAliases(
+        mergeAssetBankDefinitions(remoteBanks, assetBanks),
+      );
+      await saveBanks(merged);
     }
-  } catch (e) {
-    console.log(`debug: Error syncing remote banks config: ${e}`);
+  } catch (err) {
     if (options?.showError) {
-      throw e;
+      throw err;
     }
   }
 }
 
-// ============================================================================
-// Method 20: initializeBanks (lines 405–448)
-// ============================================================================
 export async function initializeBanks(
   options?: InitializeBanksOptions,
 ): Promise<boolean> {
-  const db = options?.db;
-
-  // If banks exist, return (no sync - sync only happens on explicit refresh)
-  if (db) {
-    try {
-      const maps = await db.getAllAsync<BankDbRow>(
-        "SELECT id FROM banks LIMIT 1",
-      );
-      if (maps.length > 0) {
-        return false; // No internet needed, we have cached banks
-      }
-    } catch { }
+  const cachedRaw = getStorage().getString(MMKV_BANKS_KEY);
+  if (cachedRaw) {
+    const existing = parseBanksFromJson(cachedRaw);
+    if (existing.length > 0) {
+      return false;
+    }
   }
 
-  // No banks stored, need to fetch
   const hasInternet = await hasInternetConnection();
   if (!hasInternet) {
     const assetBanks = await loadAssetBanks(options?.bundledJson);
-    if (assetBanks.length > 0 && db) {
-      await saveBanks(assetBanks, db);
+    if (assetBanks.length > 0) {
+      await saveBanks(assetBanks);
     }
     return false;
   }
 
-  // Fetch and save banks
   try {
-    const banks = await fetchRemoteBanks();
-    if (banks.length > 0) {
-      if (db) await saveBanks(banks, db);
-      return false; // Success
-    } else {
+    const remoteBanks = await fetchRemoteBanks();
+    if (remoteBanks.length > 0) {
       const assetBanks = await loadAssetBanks(options?.bundledJson);
-      if (assetBanks.length > 0 && db) {
-        await saveBanks(assetBanks, db);
-      }
+      const merged = normalizeKnownBankAliases(
+        mergeAssetBankDefinitions(remoteBanks, assetBanks),
+      );
+      await saveBanks(merged);
       return false;
     }
-  } catch (e) {
-    console.log(`debug: Error initializing banks: ${e}`);
     const assetBanks = await loadAssetBanks(options?.bundledJson);
-    if (assetBanks.length > 0 && db) {
-      await saveBanks(assetBanks, db);
+    if (assetBanks.length > 0) {
+      await saveBanks(assetBanks);
+    }
+    return false;
+  } catch {
+    const assetBanks = await loadAssetBanks(options?.bundledJson);
+    if (assetBanks.length > 0) {
+      await saveBanks(assetBanks);
     }
     return false;
   }

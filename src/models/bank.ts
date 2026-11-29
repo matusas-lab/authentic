@@ -101,95 +101,81 @@ export function parseBankColors(bank: Pick<Bank, "colors">): string[] {
   return parseJsonOrCsvList(bank.colors);
 }
 
-// ============================================================================
-// Temporary #3 Compatibility Aliases (removed in Issue #3)
-// ============================================================================
-
-/** @deprecated Temporary camelCase alias for #3-scoped SMS files. */
-export interface LegacyBank {
-  id: number;
-  name: string;
-  shortName: string;
-  codes: string[];
-  image: string;
-  maskPattern: number | null;
-  uniformMasking: boolean | null;
-  simBased: boolean | null;
-  colors: string[] | null;
-}
-
-/** @deprecated Temporary camelCase factory for #3-scoped SMS files. */
-export function createLegacyBank(params: {
-  id: number;
-  name: string;
-  shortName: string;
-  codes?: string[] | null;
-  image: string;
-  maskPattern?: number | null;
-  uniformMasking?: boolean | null;
-  simBased?: boolean | null;
-  colors?: readonly string[] | null;
-}): LegacyBank {
-  return {
-    id: params.id,
-    name: params.name,
-    shortName: params.shortName,
-    codes: params.codes ? [...params.codes] : [],
-    image: params.image,
-    maskPattern: params.maskPattern ?? null,
-    uniformMasking: params.uniformMasking ?? null,
-    simBased: params.simBased ?? null,
-    colors:
-      params.colors && params.colors.length > 0 ? [...params.colors] : null,
-  };
-}
-
-/** @deprecated Temporary camelCase parser for #3-scoped SMS files. */
-export function parseLegacyBank(json: Record<string, unknown>): LegacyBank {
-  const toInt = (val: unknown): number => {
-    if (typeof val === "number") return Math.trunc(val);
+/**
+ * Parses a canonical `Bank` from either `snake_case` Supabase rows or
+ * `camelCase` bundled `assets/banks.json` / remote bank config objects.
+ */
+export function parseBankFromJson(json: Record<string, unknown>): Bank {
+  const toInt = (val: unknown, fallback = 0): number => {
+    if (typeof val === "number" && Number.isFinite(val)) return Math.trunc(val);
     if (typeof val === "string") {
-      const parsed = parseInt(val.trim(), 10);
-      return Number.isNaN(parsed) ? 0 : parsed;
+      const parsed = Number.parseInt(val.trim(), 10);
+      return Number.isNaN(parsed) ? fallback : parsed;
     }
-    return 0;
+    return fallback;
   };
   const toIntOrNull = (val: unknown): number | null => {
     if (val == null) return null;
-    if (typeof val === "number") return Math.trunc(val);
+    if (typeof val === "number" && Number.isFinite(val)) return Math.trunc(val);
     if (typeof val === "string") {
-      const parsed = parseInt(val.trim(), 10);
+      const parsed = Number.parseInt(val.trim(), 10);
       return Number.isNaN(parsed) ? null : parsed;
     }
     return null;
   };
   const toBoolOrNull = (val: unknown): boolean | null => {
     if (typeof val === "boolean") return val;
+    if (typeof val === "number") return val === 1;
     if (typeof val === "string") {
       const lower = val.trim().toLowerCase();
       if (lower === "true" || lower === "1") return true;
       if (lower === "false" || lower === "0") return false;
     }
-    if (typeof val === "number") return val === 1;
     return null;
   };
-  const toStringList = (val: unknown): string[] => {
-    if (!Array.isArray(val)) return [];
-    return val
-      .map((item) => String(item).trim())
-      .filter((item) => item.length > 0);
+  const toStringList = (val: unknown): string[] | string | undefined => {
+    if (typeof val === "string") return val;
+    if (Array.isArray(val)) {
+      return val.map((item) => String(item).trim()).filter(Boolean);
+    }
+    return undefined;
   };
-  const rawColors = toStringList(json.colors);
 
-  return createLegacyBank({
-    id: toInt(json.id),
-    name: json.name != null ? String(json.name) : "",
-    shortName: json.shortName != null ? String(json.shortName) : "",
-    codes: toStringList(json.codes),
-    image: json.image != null ? String(json.image) : "",
-    maskPattern: toIntOrNull(json.maskPattern),
-    uniformMasking: toBoolOrNull(json.uniformMasking),
-    simBased: toBoolOrNull(json.simBased),
-    colors: rawColors.length > 0 ? rawColors : null,
+  const id = toInt(json["id"]);
+  const name = json["name"] != null ? String(json["name"]).trim() : "";
+  const shortNameRaw = json["short_name"] ?? json["shortName"] ?? name;
+  const shortName = shortNameRaw != null ? String(shortNameRaw).trim() : "";
+  const codeRaw = json["code"] ?? shortName;
+  const code =
+    codeRaw != null && String(codeRaw).trim().length > 0
+      ? String(codeRaw).trim().toUpperCase().replace(/\s+/g, "_")
+      : `BANK_${id}`;
+
+  const senderIds = toStringList(json["sender_ids"] ?? json["codes"]) ?? [];
+  const colors = toStringList(json["colors"]) ?? null;
+
+  return createBank({
+    id,
+    code,
+    name,
+    short_name: shortName,
+    sender_ids: senderIds,
+    logo_url:
+      (json["logo_url"] ?? json["image"]) != null
+        ? String(json["logo_url"] ?? json["image"])
+        : null,
+    mask_pattern: toIntOrNull(json["mask_pattern"] ?? json["maskPattern"]),
+    uniform_masking: toBoolOrNull(
+      json["uniform_masking"] ?? json["uniformMasking"],
+    ),
+    sim_based: toBoolOrNull(json["sim_based"] ?? json["simBased"]),
+    colors,
+    is_active: toBoolOrNull(json["is_active"]) ?? true,
+    ...(typeof json["created_at"] === "string"
+      ? { created_at: json["created_at"] }
+      : {}),
+    ...(typeof json["updated_at"] === "string"
+      ? { updated_at: json["updated_at"] }
+      : {}),
   });
 }

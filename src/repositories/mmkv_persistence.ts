@@ -25,11 +25,27 @@ export type MmkvFactory = (config?: Configuration) => MmkvStorageLike;
 let activeMmkvFactory: MmkvFactory = (config?: Configuration): MmkvStorageLike =>
   createMMKV(config) as unknown as MMKV;
 
+const managedStorages = new Map<string, MmkvStorageLike>();
+
+/**
+ * Returns a cached MMKV storage instance for `id`, backed by `activeMmkvFactory`
+ * so Jest suites using `configureMmkvFactory` share one isolated in-memory store.
+ */
+export function getMmkvStorage(id: string = DEFAULT_STORAGE_ID): MmkvStorageLike {
+  let storage = managedStorages.get(id);
+  if (!storage) {
+    storage = activeMmkvFactory({ id });
+    managedStorages.set(id, storage);
+  }
+  return storage;
+}
+
 /**
  * Overrides the MMKV instance factory (e.g. with an in-memory stand-in in Jest).
  */
 export function configureMmkvFactory(factory: MmkvFactory): void {
   activeMmkvFactory = factory;
+  managedStorages.clear();
 }
 
 /**
@@ -38,6 +54,7 @@ export function configureMmkvFactory(factory: MmkvFactory): void {
 export function resetMmkvFactory(): void {
   activeMmkvFactory = (config?: Configuration): MmkvStorageLike =>
     createMMKV(config) as unknown as MMKV;
+  managedStorages.clear();
 }
 
 /**

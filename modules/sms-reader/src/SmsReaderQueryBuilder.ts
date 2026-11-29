@@ -1,10 +1,9 @@
 // modules/sms-reader/src/SmsReaderQueryBuilder.ts
 import {
   DEFAULT_SMS_COLUMNS,
+  MAX_CURSOR_WINDOW_LIMIT,
   OrderBy,
-  SmsColumn,
   SmsFilter,
-  Sort,
 } from "./SmsReader.types";
 import type {
   GetInboxSmsOptions,
@@ -12,19 +11,33 @@ import type {
 } from "./SmsReader.types";
 
 /**
- * Builds and normalizes native query arguments for Android SMS ContentResolver,
+ * Clamps a native inbox query limit to `1..MAX_CURSOR_WINDOW_LIMIT` (200)
+ * to prevent 2MB Android CursorWindow crashes on low-RAM devices.
+ */
+export function clampInboxLimit(
+  limit?: number | null,
+  fallback: number = MAX_CURSOR_WINDOW_LIMIT,
+): number {
+  const effective =
+    typeof limit === "number" && Number.isFinite(limit) ? limit : fallback;
+  const truncated = Math.trunc(effective);
+  if (truncated < 1) return 1;
+  if (truncated > MAX_CURSOR_WINDOW_LIMIT) return MAX_CURSOR_WINDOW_LIMIT;
+  return truncated;
+}
+
+/**
+ * Builds and normalizes canonical native query arguments for Android SMS ContentResolver,
  * providing 1:1 parity with Totals' `_getArguments` and query parameters.
  */
 export function buildGetInboxSmsArgs(
   options: GetInboxSmsOptions = {},
 ): NativeInboxSmsArgs {
-  // 1. Normalize columns / projection (defaults to DEFAULT_SMS_COLUMNS: [ID, ADDRESS, BODY, DATE])
   const columns =
     options.columns && options.columns.length > 0
       ? options.columns.map((c) => (typeof c === "string" ? c : String(c)))
       : [...DEFAULT_SMS_COLUMNS];
 
-  // 3. Normalize filter (WHERE clauses)
   const clauses: string[] = [];
   const argsList: string[] = [];
 
@@ -45,7 +58,6 @@ export function buildGetInboxSmsArgs(
     }
   }
 
-  // 4. Convenience filters (compose seamlessly with filter)
   if (options.sinceTimestamp != null && options.sinceTimestamp > 0) {
     clauses.push("date >= ?");
     argsList.push(String(options.sinceTimestamp));
@@ -73,10 +85,9 @@ export function buildGetInboxSmsArgs(
   const selection = clauses.length > 0 ? clauses.join(" AND ") : undefined;
   const selectionArgs = argsList.length > 0 ? argsList : undefined;
 
-  // 5. Normalize sortOrder
-  let sortOrder: string | undefined;
+  let sortOrder = "date DESC";
   if (options.sortOrder) {
-    if (Array.isArray(options.sortOrder)) {
+    if (Array.isArray(options.sortOrder) && options.sortOrder.length > 0) {
       sortOrder = options.sortOrder
         .map((o) => (o instanceof OrderBy ? o.value : String(o)))
         .join(", ");
@@ -85,20 +96,19 @@ export function buildGetInboxSmsArgs(
       options.sortOrder === "DESC"
     ) {
       sortOrder = `date ${options.sortOrder}`;
-    } else {
-      sortOrder = String(options.sortOrder);
+    } else if (typeof options.sortOrder === "string" && options.sortOrder.trim()) {
+      sortOrder = options.sortOrder.trim();
     }
   }
 
+  const limit = clampInboxLimit(options.limit);
+
   return {
     columns,
-    projection: columns,
     ...(selection ? { selection } : {}),
-    ...(selectionArgs
-      ? { selectionArgs, selection_args: selectionArgs }
-      : {}),
-    ...(sortOrder ? { sortOrder, sort_order: sortOrder } : {}),
-    ...(options.limit != null ? { limit: options.limit } : {}),
+    ...(selectionArgs ? { selectionArgs } : {}),
+    sortOrder,
+    limit,
     ...(options.box ? { box: options.box } : {}),
   };
 }

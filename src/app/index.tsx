@@ -1,20 +1,17 @@
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
 import { Spacing } from "@/constants/theme";
+import { transactionList$ } from "@/providers/transaction_provider";
+import { clearTransactions } from "@/repositories/transaction_repository";
+import { clearTransactionSourceSms } from "@/repositories/transaction_source_sms_repository";
 import {
-  persistSmsStatus,
-  smsStore$,
-  trackHistoricalSms,
-  trackIncomingSms,
-} from "@/providers/sms_compatibility";
-import { when } from "@legendapp/state";
+  processMessage,
+  startSmsIngestion,
+  syncMissedBankSmsSinceLastCatchup,
+  syncTodayBankSms,
+} from "@/services/sms_service";
 import { Memo, observer } from "@legendapp/state/react";
-import {
-  requestSmsPermissionAsync,
-  startSmsListenerServiceAsync,
-  useSmsListener,
-} from "expo-sms-listener";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { ScrollView, StyleSheet, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -25,108 +22,90 @@ import {
   Text,
   XStack,
 } from "tamagui";
-import { getInboxSms } from "../../modules/sms-reader";
-import config from "../../tamagui.config";
+import tamaguiConfig from "../../tamagui.config";
 
 export default observer(function HomeScreen() {
-  const [messages, setMessages] = useState([]);
-  const [parsedTransactions, setParsedTransactions] = useState([]);
-  // console.log("Banks Json: ", BANKS);
-
-  // 1. Listen to incoming SMS while app is in foreground / active
-  useSmsListener((msg) => {
-    console.log(
-      "📩 [Foreground] SMS received:",
-      msg.originatingAddress,
-      msg.body,
-    );
-    trackIncomingSms(msg);
-  });
-
-  // 2. Hydrate local storage & start Android foreground service
   useEffect(() => {
-    (async () => {
-      // Wait for AsyncStorage to load saved SMS
-      await when(persistSmsStatus.state.isLoadedLocal);
-      console.log("✅ SMS Store hydrated successfully!");
+    let stopIngestion: (() => void) | undefined;
+    let cancelled = false;
 
-      // Request runtime SMS permissions and start persistent foreground service
-      const { granted } = await requestSmsPermissionAsync();
-      if (granted) {
-        await startSmsListenerServiceAsync();
-        console.log("🚀 SMS Foreground Service started");
+    (async () => {
+      const ingestion = await startSmsIngestion();
+      if (cancelled) {
+        ingestion.stop();
+        return;
       }
-      const rawHistorical = await getInboxSms();
-      console.log("raw historical sms", rawHistorical);
-      trackHistoricalSms(rawHistorical);
+      stopIngestion = ingestion.stop;
+
+      if (ingestion.granted) {
+        await syncMissedBankSmsSinceLastCatchup();
+      }
     })();
+
+    return () => {
+      cancelled = true;
+      stopIngestion?.();
+    };
   }, []);
 
-  // Quick simulation helper to test state without needing another phone
-  const addSimulatedSms = () => {
+  const addSimulatedSms = async () => {
     const timestamp = Date.now();
-    trackIncomingSms({
-      originatingAddress: "Telebirr",
-      body: `You received 4500 ETB at ${new Date(timestamp).toLocaleTimeString()}`,
-      timestamp,
+    const body = `Dear Customer, you have received ETB 4,500.00 from account 1***8132 (Simulated Sender) to your account 1***4623. Your current balance is ETB 12,500.00. Thanks for Banking with CBE. https://mbreciept.cbe.com.et/SIM${timestamp}`;
+    await processMessage(body, "CBE", {
+      messageDate: new Date(timestamp),
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
     });
   };
 
+  const refreshTodaySms = async () => {
+    await syncTodayBankSms();
+  };
+
   const clearMessages = () => {
-    smsStore$.messages.set({});
-    console.log("🗑️ Cleared SMS messages");
+    clearTransactions();
+    clearTransactionSourceSms();
   };
 
   return (
-    <TamaguiProvider config={config} defaultTheme="light">
+    <TamaguiProvider config={tamaguiConfig} defaultTheme="dark">
       <SafeAreaView style={styles.container}>
         <ThemedView style={styles.card}>
-          {/* <ThemedText type="title">Incoming SMS Tracker</ThemedText> */}
-
-          {/* Reactive Hydration Status */}
-          <Memo>
-            {() => {
-              const isLoaded = persistSmsStatus.state.isLoadedLocal.get();
-              return (
-                <ThemedText style={{ color: isLoaded ? "#4CAF50" : "#FF9800" }}>
-                  Storage Hydrated: {isLoaded ? "YES ✅" : "NO ⏳"}
-                </ThemedText>
-              );
-            }}
-          </Memo>
-
-          {/* Action Buttons */}
           <View style={styles.buttonRow}>
             <TouchableOpacity
               style={styles.btnPrimary}
-              onPress={addSimulatedSms}
+              onPress={() => {
+                void addSimulatedSms();
+              }}
             >
               <ThemedText style={styles.btnText}>+ Simulate SMS</ThemedText>
             </TouchableOpacity>
-            <Button theme="yellow_level2" style={{ borderRadius: 0 }}>
-              Tamagui Button
+            <Button
+              theme="yellow_level2"
+              style={{ borderRadius: 0 }}
+              onPress={() => {
+                void refreshTodaySms();
+              }}
+            >
+              Sync Today
             </Button>
             <TouchableOpacity style={styles.btnDanger} onPress={clearMessages}>
               <ThemedText style={styles.btnText}>Clear</ThemedText>
             </TouchableOpacity>
           </View>
 
-          {/* List of Incoming SMS */}
           <ThemedText style={{ marginTop: Spacing.one }}>
-            Tracked SMS:
+            Transactions:
           </ThemedText>
           <ScrollView style={styles.list} contentContainerStyle={{ gap: 2 }}>
             <Memo>
               {() => {
-                const messagesMap = smsStore$.messages.get();
-                const list = Object.values(messagesMap ?? {}).sort(
-                  (a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0),
-                );
+                const list = transactionList$.get();
 
                 if (list.length === 0) {
                   return (
                     <Text>
-                      No SMS tracked yet. Send an SMS to this device or tap
+                      No transactions recorded yet. Send a bank SMS or tap
                       Simulate.
                     </Text>
                   );
@@ -134,29 +113,28 @@ export default observer(function HomeScreen() {
 
                 return (
                   <>
-                    {list.map((sms) => (
+                    {list.map((tx) => (
                       <Card
-                        key={sms.id}
+                        key={tx.id}
                         size="sm"
                         backgroundColor="black"
                         rounded={4}
                         color="whitesmoke"
-                        // rounded={2} // set to 0 for razor-sharp 90° corners
                       >
                         <Card.Header p="3" gap="2">
                           <XStack justify="space-between" items="center">
                             <Text color="white" fontWeight="bold">
-                              {sms.originatingAddress}
+                              {tx.creditor ?? tx.receiver ?? tx.reference ?? "Bank SMS"}
                             </Text>
                             <Text color="white" fontSize="sm" opacity={0.6}>
                               {new Date(
-                                sms.timestamp ?? Date.now(),
+                                tx.transaction_at ?? tx.captured_at,
                               ).toLocaleTimeString()}
                             </Text>
                           </XStack>
 
                           <Paragraph size="sm" color="white">
-                            {sms.body}
+                            {`${tx.type ?? "TX"} ${tx.currency_code} ${tx.amount.toFixed(2)} • Ref: ${tx.reference ?? "N/A"}`}
                           </Paragraph>
                         </Card.Header>
                       </Card>
@@ -189,16 +167,5 @@ const styles = StyleSheet.create({
     flex: 1,
     marginTop: Spacing.three,
     gap: Spacing.five,
-  },
-  item: {
-    padding: 12,
-    marginVertical: 4,
-    borderRadius: 8,
-    backgroundColor: "rgba(255,255,255,0.08)",
-  },
-  itemHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
   },
 });

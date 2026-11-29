@@ -68,14 +68,30 @@ const messages = await getInboxSms({
 
 ---
 
+### `scanInboxSmsInBatches(options?: ScanInboxSmsInBatchesOptions): Promise<SmsMessage[]>`
+Memory-safe paginated inbox scan defaulting to `batchSize: 50` (hard-clamped to `1..200`, `MAX_CURSOR_WINDOW_LIMIT = 200`). Deduplicates across timestamp boundaries and optionally invokes `onBatch(batch, batchIndex)` as pages arrive.
+
+```typescript
+const messages = await scanInboxSmsInBatches({
+  sinceTimestamp: startMs,
+  beforeTimestamp: endMs,
+  batchSize: 50,
+  onBatch: async (batch) => {
+    // Process 50 messages per CursorWindow without OOM on 1GB-2GB devices
+  },
+});
+```
+
+---
+
 ## Query Options (`GetInboxSmsOptions`)
 
 | Property | Type | Description | Totals Parity |
 |---|---|---|---|
 | `columns` | `(SmsColumnType \| string)[]` | Projection columns to fetch. Defaults to `[ID, ADDRESS, BODY, DATE]`. | `columns: List<SmsColumn>` |
 | `filter` | `SmsFilter \| { selection: string; selectionArgs: (string \| number)[] }` | SQL selection filter built with `SmsFilter.where(...)`. | `filter: SmsFilter?` |
-| `sortOrder` | `(OrderBy \| string)[] \| string` | Query sort order. e.g. `[new OrderBy(SmsColumn.DATE, Sort.DESC)]` or `'DESC'`. | `sortOrder: List<OrderBy>?` |
-| `limit` | `number` | Maximum number of messages to return (prevents 2MB CursorWindow crashes on low-RAM devices). | Totals batch limit |
+| `sortOrder` | `(OrderBy \| string)[] \| string` | Query sort order. e.g. `[new OrderBy(SmsColumn.DATE, Sort.DESC)]` or `'DESC'`. Defaults to `'date DESC'`. | `sortOrder: List<OrderBy>?` |
+| `limit` | `number` | Maximum rows per query, clamped to `1..200` (`MAX_CURSOR_WINDOW_LIMIT = 200`) in both TypeScript and Kotlin. Defaults to `200`. | Totals CursorWindow guard |
 | `sinceTimestamp` | `number` | Filter messages received on or after this timestamp (`date >= ?`). | `sinceTimestamp` |
 | `beforeTimestamp` | `number` | Filter messages received on or before this timestamp (`date <= ?`). | `beforeTimestamp` |
 | `addresses` | `string[]` | Filter by sender address list (`address IN (?, ?)`). | `addresses` |
@@ -86,26 +102,18 @@ const messages = await getInboxSms({
 
 ## Returned Message Schema (`SmsMessage`)
 
+Aligned 1:1 with `expo-sms-listener`'s `SmsMessage` / `SmsBackgroundTaskData` (`originatingAddress`, `body`, `timestamp`), enriched with inbox metadata (`id`, `subscriptionId`, `dateSent`, `read`, `type`):
+
 ```typescript
 export interface SmsMessage {
-  id?: string | number | null;
-  _id?: string | number | null;
-  address?: string | null;            // Sender address / short code
-  originatingAddress?: string | null;
-  body?: string | null;               // Raw SMS message content
-  date?: number | null;               // Unix epoch timestamp in milliseconds
-  timestamp?: number | null;
-  dateSent?: number | null;
-  sentAt?: number | null;
-  read?: boolean | null;
-  seen?: boolean | null;
-  status?: number | null;
-  subject?: string | null;
+  id?: string | null;
+  originatingAddress: string;         // Sender address / short code
+  body: string;                       // Raw SMS message content
+  timestamp: number;                  // Unix epoch timestamp in milliseconds
   subscriptionId?: number | null;     // Dual-SIM subscription identifier
-  sub_id?: number | null;
-  threadId?: string | number | null;
+  dateSent?: number | null;           // Unix epoch timestamp in milliseconds
+  read?: boolean | null;
   type?: number | null;
-  serviceCenterAddress?: string | null;
 }
 ```
 

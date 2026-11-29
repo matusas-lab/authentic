@@ -56,20 +56,23 @@ export const DEFAULT_SMS_COLUMNS: SmsColumnType[] = [
   SmsColumn.DATE,
 ];
 
+export const MAX_CURSOR_WINDOW_LIMIT = 200;
+export const DEFAULT_INBOX_BATCH_SIZE = 50;
+
 export const Sort = {
   ASC: "ASC",
   DESC: "DESC",
 } as const;
 
-export type Sort = (typeof Sort)[keyof typeof Sort];
+export type SortDirection = (typeof Sort)[keyof typeof Sort];
 
 export class OrderBy {
   readonly column: SmsColumnType | string;
-  readonly sort: Sort;
+  readonly sort: SortDirection;
 
   constructor(
     column: SmsColumnType | string,
-    sort: Sort = Sort.DESC,
+    sort: SortDirection = Sort.DESC,
   ) {
     this.column = column;
     this.sort = sort;
@@ -194,42 +197,28 @@ export class SmsFilterStatement {
 }
 
 /**
- * Representation of an SMS message matching Totals SmsMessage.
+ * Canonical SMS message aligned with `expo-sms-listener` (`originatingAddress`, `body`, `timestamp`).
  */
 export interface SmsMessage {
-  id?: string | number | null;
-  _id?: string | number | null;
-  address?: string | null;
-  originatingAddress?: string | null;
-  body?: string | null;
-  date?: number | null;
-  timestamp?: number | null;
-  dateSent?: number | null;
-  sentAt?: number | null;
-  read?: boolean | null;
-  seen?: boolean | null;
-  status?: number | null;
-  subject?: string | null;
+  id?: string | null;
+  originatingAddress: string;
+  body: string;
+  timestamp: number;
   subscriptionId?: number | null;
-  sub_id?: number | null;
-  threadId?: string | number | null;
+  dateSent?: number | null;
+  read?: boolean | null;
   type?: number | null;
-  serviceCenterAddress?: string | null;
-  [key: string]: any;
 }
 
 /**
- * Arguments passed to Android native getInboxSms query.
+ * Canonical arguments passed to Android native getInboxSms query.
  */
 export interface NativeInboxSmsArgs {
-  columns?: string[];
-  projection?: string[];
+  columns: string[];
   selection?: string;
   selectionArgs?: string[];
-  selection_args?: string[];
-  sortOrder?: string;
-  sort_order?: string;
-  limit?: number;
+  sortOrder: string;
+  limit: number;
   box?: "inbox" | "sent" | "draft" | "all";
 }
 
@@ -248,4 +237,16 @@ export interface GetInboxSmsOptions {
   beforeTimestamp?: number;
   addresses?: string[];
   subscriptionId?: number;
+}
+
+/**
+ * Options accepted by `scanInboxSmsInBatches`.
+ */
+export interface ScanInboxSmsInBatchesOptions extends GetInboxSmsOptions {
+  batchSize?: number;
+  reader?: (options: GetInboxSmsOptions) => Promise<SmsMessage[]>;
+  onBatch?: (
+    batch: SmsMessage[],
+    batchIndex: number,
+  ) => Promise<boolean | void> | boolean | void;
 }

@@ -88,7 +88,8 @@
       "name": "Telebirr",
       "shortName": "Telebirr",
       "codes": [
-        "127"
+        "127",
+        "Telebirr"
       ],
       "image": "assets/images/telebirr.png",
       "maskPattern": 0,
