@@ -81,6 +81,29 @@ module.exports = defineConfig([
     },
   },
   {
+    files: ["src/lib/supabase/client.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "expo-sqlite",
+              message:
+                "Use MMKV v4 + Legend-State v2 repositories instead of SQLite (ADR 0003).",
+            },
+            {
+              name: "expo",
+              importNames: ["requireNativeModule"],
+              message:
+                "Import custom native modules from modules/<name>/index.ts instead of calling requireNativeModule in src/.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ["src/utils/**/*.{ts,tsx}", "src/services/**/*.{ts,tsx}"],
     rules: {
       "no-restricted-syntax": [

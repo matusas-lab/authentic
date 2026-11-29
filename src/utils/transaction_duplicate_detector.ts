@@ -14,7 +14,7 @@
  * Mirrors: app/lib/utils/transaction_duplicate_detector.dart
  */
 
-import { Transaction } from "../models/transaction";
+import { LegacyTransaction as Transaction } from "../models/transaction";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 

@@ -1,5 +1,5 @@
 import { SmsPattern } from "@/models/sms_pattern";
-import { Transaction } from "@/models/transaction";
+import { LegacyTransaction as Transaction } from "@/models/transaction";
 
 export interface ExtractTransactionLinkProps {
   readonly messageBody: string;

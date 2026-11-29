@@ -4,7 +4,7 @@
  
  */
 
-import { Bank } from "../models/bank";
+import { LegacyBank as Bank } from "../models/bank";
 
 // ============================================================================
 // Method 1: normalizeBankSenderToken (lines 3–5)

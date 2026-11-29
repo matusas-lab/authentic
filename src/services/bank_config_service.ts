@@ -4,7 +4,11 @@
 
 import bank_patterns from "@/assets/banks.json";
 import { CASH_CONSTANTS as CashConstants } from "../constants/cash_constants";
-import { Bank, createBank, parseBank } from "../models/bank";
+import {
+  LegacyBank as Bank,
+  createLegacyBank as createBank,
+  parseLegacyBank as parseBank,
+} from "../models/bank";
 
 // ============================================================================
 // Database & Options Types (Expo SQLite compatible)

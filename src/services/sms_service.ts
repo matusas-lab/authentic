@@ -42,11 +42,11 @@ import {
 } from "../../modules/sms-reader";
 import type { SmsMessage } from "../../modules/sms-reader";
 import { CASH_CONSTANTS, buildAtmReference } from "../constants/cash_constants";
-import { Bank } from "../models/bank";
+import { LegacyBank as Bank } from "../models/bank";
 import {
-  Transaction,
-  createTransaction,
-  createTransactionFromJson,
+  LegacyTransaction as Transaction,
+  createLegacyTransaction as createTransaction,
+  createLegacyTransactionFromJson as createTransactionFromJson,
 } from "../models/transaction";
 import {
   TransactionSourceSms,

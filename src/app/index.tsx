@@ -6,7 +6,7 @@ import {
   smsStore$,
   trackHistoricalSms,
   trackIncomingSms,
-} from "@/providers/smsStore";
+} from "@/providers/sms_compatibility";
 import { when } from "@legendapp/state";
 import { Memo, observer } from "@legendapp/state/react";
 import {

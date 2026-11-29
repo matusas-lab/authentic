@@ -5,7 +5,7 @@
  * Location: app/utils/patternparser.ts
  */
 
-import { Bank } from "../models/bank";
+import { LegacyBank as Bank } from "../models/bank";
 import { SmsPattern } from "../models/sms_pattern";
 import { getBanks } from "../services/bank_config_service";
 import { extractTransactionLinkFromMessage } from "./transaction_link_utils";
