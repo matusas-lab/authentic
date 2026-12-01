@@ -1,127 +1,151 @@
 /**
  * sms_service.ts
  *
- * Line-by-line functional TypeScript translation of Total's sms_service.dart
- * Location: src/services/sms_service.ts
- * Original Dart file: app/lib/services/sms_service.dart
- *
- * ============================================================================
- * DART PACKAGE REPLACEMENTS & EXPO EQUIVALENTS:
- * ============================================================================
- * 1. `another_telephony` (Telephony.instance):
- *    - Real-time incoming SMS: Replaced with `expo-sms-listener` (https://github.com/MULERx/expo-sms-listener/tree/main).
- *    - Historical inbox messages: Replaced with custom Expo Module async function `getInboxMessages({ fromMs, toMs })`
- *      (bridges Android SmsReaderModule / ContentResolver).
- *
- * 2. `permission_handler` (Permission.sms):
- *    - In Expo / React Native: Replaced with `requestSmsPermissionAsync()` from `expo-sms-listener`
- *      or `PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.READ_SMS)` from `react-native`.
- *
- * 3. `shared_preferences` (SharedPreferences):
- *    - In React Native: Replaced with `react-native-mmkv-storage` (MMKVLoader),
- *      `expo-secure-store`, or local SQLite KV table settings.
- *
- * 4. `sqflite` (Database & Repositories):
- *    - In Expo: Replaced with `expo-sqlite` (openDatabaseSync, withExclusiveTransactionAsync).
- *    - All database and repository imports and execution methods are translated and
- *      commented out below with their full functional Expo / TypeScript equivalent.
- *
- * 5. `flutter/widgets` & `dart:ui`:
- *    - Headless background tasks use `AppRegistry.registerHeadlessTask("ExpoSmsListenerBackground", ...)`
- *      in the React Native / Expo bootstrap layer.
- * ============================================================================
+ * Functional TypeScript translation of Totals' `app/lib/services/sms_service.dart`
+ * aligned to ADR 0004 (Design 3 + canonical SmsMessage seam + MMKV v4 repositories).
  */
 
-import { Platform } from "react-native";
+import { batch } from "@legendapp/state";
+import {
+  addSmsListener,
+  checkSmsPermissionAsync,
+  requestSmsPermissionAsync,
+  startSmsListenerServiceAsync,
+  type SmsBackgroundTaskData,
+  type SmsMessage as ExpoSmsListenerMessage,
+} from "expo-sms-listener";
+import { AppState, Platform, type AppStateStatus } from "react-native";
+import {
+  type GetInboxSmsOptions,
+  OrderBy,
+  SmsColumn,
+  SmsFilter,
+  type SmsMessage,
+  Sort,
+  getInboxSms,
+  scanInboxSmsInBatches,
+} from "../../modules/sms-reader";
 import { CASH_CONSTANTS, buildAtmReference } from "../constants/cash_constants";
-import { Bank } from "../models/bank";
+import type { Account } from "../models/account";
+import { flowForTransactionType } from "../models/auto_category_rule";
+import type { Bank } from "../models/bank";
+import { type FailedParse, createFailedParse } from "../models/failed_parse";
+import type { SmsPattern } from "../models/sms_pattern";
 import {
-  Transaction,
+  type Transaction,
+  automaticOwnerAssignment,
+  copyTransactionWith,
   createTransaction,
-  createTransactionFromJson,
+  hasManualOwnerAssignment,
+  normalizeCategoryIds,
+  resolvePrimaryCategoryId,
 } from "../models/transaction";
+import { createTransactionSourceSmsRecord } from "../models/transaction_source_sms";
 import {
-  TransactionSourceSms,
-  createTransactionSourceSms,
-} from "../models/transaction_source_sms";
+  bindSmsSubscription,
+  ensureCashAccount,
+  getAccounts,
+  getAccountsForBank,
+  updateAccountBalanceFromSms,
+} from "../repositories/account_repository";
+import { findMatchingAutoCategoryRules } from "../repositories/auto_category_rule_repository";
+import {
+  getActiveBranch,
+  getActiveBusiness,
+  initializeDefaultBusinessContext,
+} from "../repositories/business_repository";
+import { addFailedParse } from "../repositories/failed_parse_repository";
+import { getMmkvStorage } from "../repositories/mmkv_persistence";
+import {
+  getAllTransactions,
+  getTransactionByReference,
+  upsertTransaction,
+} from "../repositories/transaction_repository";
+import { saveTransactionSourceSms } from "../repositories/transaction_source_sms_repository";
+import {
+  accountHolderNameFromGreeting,
+  resolveSmsOwnershipWithSource,
+} from "../utils/account_identity";
 import {
   findBestBankForSenderAddress,
   normalizeBankSenderToken,
   senderAddressMatchesBank,
 } from "../utils/bank_sender_matcher";
-import { extractTransactionDetails } from "../utils/pattern_parser";
+import {
+  type ParsedTransactionDetails,
+  extractTransactionDetails,
+} from "../utils/pattern_parser";
+import {
+  isTelebirrAirtimeReceipt,
+  isTelebirrAtmAuthorization,
+} from "../utils/sms_message_classifier";
 import {
   createSmsTransactionSourceFromParts,
-  smsTransactionSourceToJson,
+  hasSmsSourceIdentity,
+  scopeSmsReference,
 } from "../utils/sms_transaction_source";
 import { hasExactAmountAndBalanceDuplicate } from "../utils/transaction_duplicate_detector";
 import { getBanks } from "./bank_config_service";
+import {
+  dismissTransactionNotification,
+  showTransactionNotification,
+} from "./notification_service";
+import {
+  type CategoryLike,
+  transactionsToSuppress,
+} from "./self_transfer_notification_resolver";
 import { cleanSmsText, debugSms, getPatterns } from "./sms_config_services";
 
 // ============================================================================
-// TRANSLATED REPOSITORY & DATABASE IMPORTS (COMMENTED OUT AS REQUESTED)
-// ============================================================================
-/*
-import { TransactionRepository, createTransactionRepository } from "../repositories/transaction_repository";
-import { AccountRepository, createAccountRepository } from "../repositories/account_repository";
-import { FailedParseRepository, createFailedParseRepository } from "../repositories/failed_parse_repository";
-import { CategoryRepository, createCategoryRepository } from "../repositories/category_repository";
-import { TransactionSourceSmsRepository, createTransactionSourceSmsRepository } from "../repositories/transaction_source_sms_repository";
-import { ProfileRepository, createProfileRepository } from "../repositories/profile_repository";
-import { NotificationService } from "./notification_service";
-import { NotificationSettingsService } from "./notification_settings_service";
-import { FailedParseReviewService } from "./failed_parse_review_service";
-import { BudgetAlertService } from "./budget_alert_service";
-import { WidgetService } from "./widget_service";
-import { BackgroundRefreshSignalService } from "./background_refresh_signal_service";
-*/
-
-// ============================================================================
-// DOMAIN ENTITIES & INTERFACES (Self-contained representation for TS)
+// External Ports & Result Contracts (ADR 0004)
 // ============================================================================
 
-export interface Account {
-  accountNumber: string;
-  bank: number;
-  balance: number;
-  accountHolderName: string;
-  settledBalance?: number | null;
-  pendingCredit?: number | null;
-  profileId?: number | null;
-  smsSubscriptionId?: number | null;
-  isDefault?: boolean;
+export interface SmsListenerPort {
+  requestPermission?: () => Promise<{ granted: boolean }>;
+  checkPermission?: () => Promise<{ granted: boolean }>;
+  startService?: () => Promise<void>;
+  addListener?: (
+    callback: (message: ExpoSmsListenerMessage) => void,
+  ) => { remove: () => void };
 }
 
-export interface FailedParse {
-  address: string;
-  body: string;
-  reason: string;
-  timestamp: string;
-  bankId?: number | null;
+export interface SmsNotifierPort {
+  showTransactionNotification?: (params: {
+    transaction: Transaction;
+    bank: Bank | null;
+  }) => Promise<void> | void;
+  dismissTransactionNotification?: (
+    transaction: Transaction,
+  ) => Promise<void> | void;
+  onFailedParse?: (failedParse: FailedParse) => Promise<void> | void;
 }
 
-/**
- * Normalized shape for messages read via expo-sms-listener or historical inbox
- */
-export interface InboxSmsMessage {
-  id?: number | string | null;
-  address?: string | null;
-  body?: string | null;
-  date?: number | null;
-  subscriptionId?: number | null;
+export interface SmsConfigPort {
+  getBanks?: (options?: { allowRemoteFetch?: boolean }) => Promise<Bank[]>;
+  getPatterns?: (allowRemoteFetch?: boolean) => Promise<SmsPattern[]>;
+  cleanSmsText?: (text: string) => string;
+  debugSms?: (text: string) => void;
 }
 
-/**
- * Signature for the custom Expo Module historical inbox reader adapter
- */
-export type GetInboxMessagesFn = (filter: {
-  fromMs: number;
-  toMs: number;
-}) => Promise<InboxSmsMessage[]>;
+export interface SmsIngestionPorts {
+  inboxReader?: (options: GetInboxSmsOptions) => Promise<SmsMessage[]>;
+  smsListener?: SmsListenerPort;
+  notifier?: SmsNotifierPort;
+  config?: SmsConfigPort;
+  registeredAccounts?: readonly Account[];
+  categories?: readonly CategoryLike[];
+  platformOS?: string;
+  now?: () => Date;
+  sleep?: (ms: number) => Promise<void>;
+}
 
-// ============================================================================
-// 1. enum ParseStatus (Dart lines 39-45)
-// ============================================================================
+export interface AppStateLike {
+  currentState: string;
+  addEventListener: (
+    type: "change",
+    listener: (nextState: AppStateStatus) => void,
+  ) => { remove: () => void };
+}
 
 export const ParseStatus = {
   success: "success",
@@ -131,21 +155,17 @@ export const ParseStatus = {
   unregisteredBank: "unregisteredBank",
 } as const;
 
-export type ParseStatus = (typeof ParseStatus)[keyof typeof ParseStatus];
-
-// ============================================================================
-// 2. class ParseResult (Dart lines 47-59)
-// ============================================================================
+export type ParseStatusType = (typeof ParseStatus)[keyof typeof ParseStatus];
 
 export interface ParseResult {
-  readonly status: ParseStatus;
+  readonly status: ParseStatusType;
   readonly transaction?: Transaction | null;
   readonly reason?: string | null;
   readonly isResolved: boolean;
 }
 
 export function createParseResult(params: {
-  status: ParseStatus;
+  status: ParseStatusType;
   transaction?: Transaction | null;
   reason?: string | null;
 }): ParseResult {
@@ -156,10 +176,6 @@ export function createParseResult(params: {
     isResolved: params.status === ParseStatus.success,
   };
 }
-
-// ============================================================================
-// 3. class TodaySmsSyncResult (Dart lines 61-81)
-// ============================================================================
 
 export interface TodaySmsSyncResult {
   readonly processed: number;
@@ -189,85 +205,15 @@ export function createTodaySmsSyncResult(
 }
 
 // ============================================================================
-// 4. Top-level function for background execution: onBackgroundMessage (Dart lines 83-128)
-// ============================================================================
-
-/**
- * Top-level background headless task entry point for SMS processing.
- * In React Native / Expo, this is called by AppRegistry.registerHeadlessTask.
- *
- * Mirrors Dart: `@pragma('vm:entry-point') onBackgroundMessage(SmsMessage message) async`
- */
-export async function onBackgroundMessage(
-  message: InboxSmsMessage,
-  options?: {
-    getInboxMessages?: GetInboxMessagesFn;
-  },
-): Promise<void> {
-  try {
-    // In React Native headless mode, bindings are initialized by the native bridge.
-    // console.log("debug: BG: Handler started.");
-
-    const address = message.address;
-    // console.log(`debug: BG: Address: '${address}'`);
-
-    const body = message.body;
-    if (body == null) {
-      // console.log("debug: BG: Body is null. Exiting.");
-      return;
-    }
-
-    // console.log("debug: BG: Checking if relevant...");
-    if (
-      await isRelevantMessage(address, {
-        allowRemoteBankFetch: false,
-      })
-    ) {
-      // console.log("debug: BG: Message IS relevant. Processing...");
-      const receivedAt = message.date == null ? null : new Date(message.date);
-
-      const parsedMessageId =
-        message.id != null
-          ? typeof message.id === "number"
-            ? message.id
-            : parseInt(String(message.id), 10)
-          : null;
-
-      const transaction = await processMessage(body, address!, {
-        notifyUser: true,
-        messageDate: receivedAt,
-        sourceMessageId: Number.isNaN(parsedMessageId) ? null : parsedMessageId,
-        sourceSubscriptionId: message.subscriptionId ?? null,
-        allowRemoteBankFetch: false,
-        allowRemotePatternFetch: false,
-        ...(options?.getInboxMessages
-          ? { getInboxMessages: options.getInboxMessages }
-          : {}),
-      });
-
-      if (transaction != null) {
-        // === TRANSLATED SIGNAL CALL (COMMENTED OUT) ===
-        // In Dart: BackgroundRefreshSignalService.notifyDataChanged();
-        // In Expo / React Native: emit a device event or invalidate TanStack Query
-        console.warn("debug: BG: Transaction created, notifying data changed");
-      }
-      // console.log("debug: BG: Processing finished.");
-    } else {
-      // console.log("debug: BG: Message NOT relevant.");
-    }
-  } catch (e) {
-    // console.log(`debug: BG: CRITICAL ERROR: ${e}`);
-  }
-}
-
-// ============================================================================
-// 5. Functional Service State & Constants (Dart lines 130-151)
+// Service State & Constants
 // ============================================================================
 
 let _cachedBanks: Bank[] | null = null;
 let _cachedBanksLoadedWithRemoteFetch = false;
 let _transactionNotificationTurn: Promise<void> = Promise.resolve();
+let _catchupInFlight: Promise<TodaySmsSyncResult> | null = null;
 
+const PREF_STORAGE_ID = "sms-service-preferences";
 const _atmCashCutoffPrefPrefix = "atm_cash_transfer_cutoff_iso_profile_";
 const _lastSmsCatchupPrefPrefix = "sms_last_catchup_epoch_ms_profile_";
 const _dashenBankId = 4;
@@ -276,67 +222,136 @@ const _canonicalInboxLookupDelayMs = 750;
 const _canonicalInboxLookupWindowMs = 2 * 60 * 1000; // 2 minutes
 const _canonicalInboxLookupFutureSlackMs = 15 * 1000; // 15 seconds
 
-// In-memory preference store fallback (mirrors SharedPreferences)
-const _memoryPreferences = new Map<string, string | number>();
-
-// Callback for foreground-only UI updates (mirrors ValueChanged<Transaction>? onTransactionSaved)
 let _onTransactionSavedCallback: ((transaction: Transaction) => void) | null =
   null;
-
-// Active subscription handle for expo-sms-listener
 let _smsListenerSubscription: { remove: () => void } | null = null;
+let _appStateSubscription: { remove: () => void } | null = null;
+
+function getPreferencesStorage() {
+  return getMmkvStorage(PREF_STORAGE_ID);
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normalizeMessageId(
+  id: string | number | null | undefined,
+): string | null {
+  if (id == null) return null;
+  const trimmed = String(id).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function parseNullableBalance(
+  raw: string | number | null | undefined,
+): number | null {
+  if (raw == null) return null;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  const cleaned = raw.replace(/,/g, "").trim();
+  if (cleaned.length === 0) return null;
+  const parsed = parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function ensureBusinessContext() {
+  const business = getActiveBusiness();
+  const branch = getActiveBranch();
+  if (business && branch) {
+    return { business, branch };
+  }
+  return initializeDefaultBusinessContext();
+}
+
+export function resetSmsServiceStateForTests(): void {
+  _cachedBanks = null;
+  _cachedBanksLoadedWithRemoteFetch = false;
+  _onTransactionSavedCallback = null;
+  _catchupInFlight = null;
+  if (_smsListenerSubscription) {
+    _smsListenerSubscription.remove();
+    _smsListenerSubscription = null;
+  }
+  if (_appStateSubscription) {
+    _appStateSubscription.remove();
+    _appStateSubscription = null;
+  }
+}
 
 // ============================================================================
-// 6. registerIncomingSmsListener (Dart lines 153-158)
+// Headless Background Entrypoint: onBackgroundMessage
 // ============================================================================
 
 /**
- * Registers real-time incoming SMS listener using `expo-sms-listener`.
- *
- * Mirrors Dart: `void _registerIncomingSmsListener()`
+ * Headless task entry point for `ExpoSmsListenerBackground`.
+ * Reads `SmsBackgroundTaskData` (`originatingAddress`, `body`, `timestamp`) and
+ * relies on `getInboxSms` canonical/SIM lookup inside `processMessage`.
  */
+export async function onBackgroundMessage(
+  message: SmsBackgroundTaskData | SmsMessage,
+  ports?: SmsIngestionPorts,
+): Promise<Transaction | null> {
+  try {
+    const address = message.originatingAddress;
+    const body = message.body;
+    if (!body || !address) {
+      return null;
+    }
+
+    const relevant = await isRelevantMessage(address, {
+      allowRemoteBankFetch: false,
+      ...(ports?.config ? { config: ports.config } : {}),
+    });
+    if (!relevant) {
+      return null;
+    }
+
+    const receivedAt =
+      message.timestamp != null && message.timestamp > 0
+        ? new Date(message.timestamp)
+        : null;
+    const messageId = "id" in message ? normalizeMessageId(message.id) : null;
+    const subscriptionId =
+      "subscriptionId" in message ? (message.subscriptionId ?? null) : null;
+
+    return await processMessage(body, address, {
+      notifyUser: true,
+      messageDate: receivedAt,
+      sourceMessageId: messageId,
+      sourceSubscriptionId: subscriptionId,
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      ...(ports ? { ports } : {}),
+    });
+  } catch {
+    return null;
+  }
+}
+
+// ============================================================================
+// Foreground Listener & Ingestion Lifecycle
+// ============================================================================
+
 export function registerIncomingSmsListener(options?: {
   onTransactionSaved?: (transaction: Transaction) => void;
-  getInboxMessages?: GetInboxMessagesFn;
+  ports?: SmsIngestionPorts;
 }): () => void {
   if (options?.onTransactionSaved) {
     _onTransactionSavedCallback = options.onTransactionSaved;
   }
 
-  // If already listening, remove previous subscription
   if (_smsListenerSubscription) {
     _smsListenerSubscription.remove();
     _smsListenerSubscription = null;
   }
 
   try {
-    // Dynamic import/require of expo-sms-listener
-    // https://github.com/MULERx/expo-sms-listener/tree/main
-    const ExpoSmsListener = require("expo-sms-listener");
-    const listener = ExpoSmsListener.default || ExpoSmsListener;
-
-    _smsListenerSubscription = listener.addListener((msg: any) => {
-      const inboxMsg: InboxSmsMessage = {
-        id: msg.id ? parseInt(String(msg.id), 10) : null,
-        address: msg.originatingAddress || msg.address,
-        body: msg.body,
-        date: msg.timestamp || msg.date || Date.now(),
-        subscriptionId: msg.subscriptionId ?? null,
-      };
-
-      handleForegroundMessage(inboxMsg, {
-        ...(_onTransactionSavedCallback
-          ? { onTransactionSaved: _onTransactionSavedCallback }
-          : {}),
-        ...(options?.getInboxMessages
-          ? { getInboxMessages: options.getInboxMessages }
-          : {}),
-      });
+    const addListenerFn = options?.ports?.smsListener?.addListener ?? addSmsListener;
+    _smsListenerSubscription = addListenerFn((msg) => {
+      void handleForegroundMessage(msg, options);
     });
-
-    // console.log("debug: Incoming SMS listener registered via expo-sms-listener");
-  } catch (error) {
-    // console.log(`debug: Could not register expo-sms-listener: ${error}`);
+  } catch {
+    // No native listener available in non-Android / unlinked environments
   }
 
   return () => {
@@ -347,153 +362,213 @@ export function registerIncomingSmsListener(options?: {
   };
 }
 
-// ============================================================================
-// 7. init (Dart lines 160-176)
-// ============================================================================
+export function registerAppStateCatchupListener(options?: {
+  onSyncCompleted?: (result: TodaySmsSyncResult) => void;
+  ports?: SmsIngestionPorts;
+  appState?: AppStateLike;
+}): () => void {
+  if (_appStateSubscription) {
+    _appStateSubscription.remove();
+    _appStateSubscription = null;
+  }
 
-/**
- * Initializes SMS listener after verifying SMS permissions.
- *
- * Mirrors Dart: `Future<void> init() async`
- */
-export async function init(options?: {
-  onTransactionSaved?: (transaction: Transaction) => void;
-  getInboxMessages?: GetInboxMessagesFn;
-  checkPermission?: () => Promise<boolean>;
-}): Promise<void> {
-  // Check permission via injected checker or expo-sms-listener
-  let isGranted = false;
-  if (options?.checkPermission) {
-    isGranted = await options.checkPermission();
-  } else {
-    try {
-      const ExpoSmsListener = require("expo-sms-listener");
-      if (typeof ExpoSmsListener.requestSmsPermissionAsync === "function") {
-        const res = await ExpoSmsListener.requestSmsPermissionAsync();
-        isGranted = Boolean(res?.granted);
-      } else {
-        // Fallback for Android PermissionsAndroid
-        const { PermissionsAndroid } = require("react-native");
-        const granted = await PermissionsAndroid.check(
-          PermissionsAndroid.PERMISSIONS.RECEIVE_SMS,
-        );
-        isGranted = Boolean(granted);
-      }
-    } catch {
-      isGranted = true; // Attempt listener setup anyway
+  const appStateApi = options?.appState ?? AppState;
+  let lastState = appStateApi.currentState;
+
+  const runCatchup = () => {
+    if (_catchupInFlight) return _catchupInFlight;
+    const promise = syncMissedBankSmsSinceLastCatchup(
+      options?.ports ? { ports: options.ports } : undefined,
+    )
+      .then((result) => {
+        options?.onSyncCompleted?.(result);
+        return result;
+      })
+      .finally(() => {
+        if (_catchupInFlight === promise) {
+          _catchupInFlight = null;
+        }
+      });
+    _catchupInFlight = promise;
+    return promise;
+  };
+
+  _appStateSubscription = appStateApi.addEventListener("change", (nextState) => {
+    const wasInactive = lastState !== "active";
+    lastState = nextState;
+    if (wasInactive && nextState === "active") {
+      void runCatchup();
     }
-  }
+  });
 
-  if (isGranted) {
-    registerIncomingSmsListener(options);
-
-    // Run pending account ownership migration in background (unawaited)
-    void (async () => {
-      try {
-        // === TRANSLATED SERVICE CALL (COMMENTED OUT) ===
-        // In Dart: await AccountOwnershipService.instance.runPendingMigration();
-        // In TypeScript: await runPendingAccountOwnershipMigration();
-      } catch (error) {
-        // console.log(`debug: Pending account ownership migration failed: ${error}`);
-      }
-    })();
-  } else {
-    // console.log("debug: SMS Permission denied");
-  }
+  return () => {
+    if (_appStateSubscription) {
+      _appStateSubscription.remove();
+      _appStateSubscription = null;
+    }
+  };
 }
 
-// ============================================================================
-// 8. handleForegroundMessage (Dart lines 178-200)
-// ============================================================================
-
 /**
- * Handles incoming foreground SMS messages.
- *
- * Mirrors Dart: `void _handleForegroundMessage(SmsMessage message) async`
+ * Starts foreground/background SMS ingestion (`expo-sms-listener`) and
+ * `AppState` foreground-resume catch-up.
  */
-export async function handleForegroundMessage(
-  message: InboxSmsMessage,
-  options?: {
-    onTransactionSaved?: (transaction: Transaction) => void;
-    getInboxMessages?: GetInboxMessagesFn;
-  },
-): Promise<void> {
-  // console.log(`debug: Foreground message from ${message.address}: ${message.body}`);
-  if (message.body == null) return;
+export async function startSmsIngestion(options?: {
+  onTransactionSaved?: (transaction: Transaction) => void;
+  onCatchupCompleted?: (result: TodaySmsSyncResult) => void;
+  requestPermission?: boolean;
+  subscribeAppState?: boolean;
+  appState?: AppStateLike;
+  ports?: SmsIngestionPorts;
+}): Promise<{ granted: boolean; stop: () => void }> {
+  const ports = options?.ports;
+  const checkPerm =
+    ports?.smsListener?.checkPermission ?? checkSmsPermissionAsync;
+  const requestPerm =
+    ports?.smsListener?.requestPermission ?? requestSmsPermissionAsync;
+  const startService =
+    ports?.smsListener?.startService ?? startSmsListenerServiceAsync;
+
+  let isGranted = false;
+  try {
+    const current = await checkPerm();
+    isGranted = Boolean(current?.granted);
+    if (!isGranted && options?.requestPermission !== false) {
+      const requested = await requestPerm();
+      isGranted = Boolean(requested?.granted);
+    }
+  } catch {
+    isGranted = false;
+  }
+
+  if (!isGranted) {
+    return {
+      granted: false,
+      stop: () => {},
+    };
+  }
 
   try {
-    if (await isRelevantMessage(message.address)) {
-      const receivedAt = message.date == null ? null : new Date(message.date);
+    await startService();
+  } catch {
+    // Non-fatal in headless/test contexts where foreground service is absent
+  }
 
-      const parsedMessageId =
-        message.id != null
-          ? typeof message.id === "number"
-            ? message.id
-            : parseInt(String(message.id), 10)
-          : null;
+  const stopListener = registerIncomingSmsListener({
+    ...(options?.onTransactionSaved
+      ? { onTransactionSaved: options.onTransactionSaved }
+      : {}),
+    ...(ports ? { ports } : {}),
+  });
 
-      const tx = await processMessage(message.body, message.address!, {
-        notifyUser: true,
-        messageDate: receivedAt,
-        sourceMessageId: Number.isNaN(parsedMessageId) ? null : parsedMessageId,
-        sourceSubscriptionId: message.subscriptionId ?? null,
-        ...(options?.getInboxMessages
-          ? { getInboxMessages: options.getInboxMessages }
-          : {}),
-      });
+  const stopAppState =
+    options?.subscribeAppState === false
+      ? () => {}
+      : registerAppStateCatchupListener({
+          ...(options?.onCatchupCompleted
+            ? { onSyncCompleted: options.onCatchupCompleted }
+            : {}),
+          ...(ports ? { ports } : {}),
+          ...(options?.appState ? { appState: options.appState } : {}),
+        });
 
-      if (tx != null) {
-        const callback =
-          options?.onTransactionSaved ?? _onTransactionSavedCallback;
-        if (callback) {
-          callback(tx);
-        }
-      }
+  return {
+    granted: true,
+    stop: () => {
+      stopListener();
+      stopAppState();
+    },
+  };
+}
+
+export async function handleForegroundMessage(
+  message: ExpoSmsListenerMessage | SmsMessage,
+  options?: {
+    onTransactionSaved?: (transaction: Transaction) => void;
+    ports?: SmsIngestionPorts;
+  },
+): Promise<Transaction | null> {
+  if (!message.body || !message.originatingAddress) return null;
+
+  try {
+    const relevant = await isRelevantMessage(message.originatingAddress, {
+      allowRemoteBankFetch: false,
+      ...(options?.ports?.config ? { config: options.ports.config } : {}),
+    });
+    if (!relevant) return null;
+
+    const receivedAt =
+      message.timestamp != null && message.timestamp > 0
+        ? new Date(message.timestamp)
+        : null;
+    const sourceMessageId =
+      "id" in message ? normalizeMessageId(message.id) : null;
+    const sourceSubscriptionId =
+      "subscriptionId" in message ? (message.subscriptionId ?? null) : null;
+
+    const tx = await processMessage(message.body, message.originatingAddress, {
+      notifyUser: true,
+      messageDate: receivedAt,
+      sourceMessageId,
+      sourceSubscriptionId,
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+      ...(options?.ports ? { ports: options.ports } : {}),
+    });
+
+    if (tx != null) {
+      const callback =
+        options?.onTransactionSaved ?? _onTransactionSavedCallback;
+      callback?.(tx);
     }
-  } catch (e) {
-    // console.log(`debug: Error processing foreground message: ${e}`);
+    return tx;
+  } catch {
+    return null;
   }
 }
 
 // ============================================================================
-// 9. syncTodayBankSms (Dart lines 202-222)
+// Historical & Catch-Up Inbox Sync
 // ============================================================================
 
-/**
- * Scans today's inbox SMS messages from start of day up to current time.
- *
- * Mirrors Dart: `Future<TodaySmsSyncResult> syncTodayBankSms() async`
- */
+async function resolveSmsPermission(
+  options?: {
+    ports?: SmsIngestionPorts;
+    checkSmsPermission?: () => Promise<boolean>;
+  },
+): Promise<boolean> {
+  if (options?.checkSmsPermission) {
+    return options.checkSmsPermission();
+  }
+  if (options?.ports?.smsListener?.checkPermission) {
+    const res = await options.ports.smsListener.checkPermission();
+    return Boolean(res?.granted);
+  }
+  return true;
+}
+
 export async function syncTodayBankSms(options?: {
-  getInboxMessages?: GetInboxMessagesFn;
+  ports?: SmsIngestionPorts;
   checkSmsPermission?: () => Promise<boolean>;
 }): Promise<TodaySmsSyncResult> {
-  // Permission check
-  let isGranted = true;
-  if (options?.checkSmsPermission) {
-    isGranted = await options.checkSmsPermission();
-  }
-
+  const isGranted = await resolveSmsPermission(options);
   if (!isGranted) {
     return createTodaySmsSyncResult({ permissionDenied: true });
   }
 
   registerIncomingSmsListener(
-    options?.getInboxMessages
-      ? { getInboxMessages: options.getInboxMessages }
-      : undefined,
+    options?.ports ? { ports: options.ports } : undefined,
   );
-  await getAtmCashTransferCutoff();
+  const nowFn = options?.ports?.now ?? (() => new Date());
+  await getAtmCashTransferCutoff(nowFn);
 
-  const scanEndedAt = new Date();
+  const scanEndedAt = nowFn();
   const result = await syncBankSmsRange({
     start: startOfDay(scanEndedAt),
     includeStart: true,
     end: scanEndedAt,
     includeEnd: true,
-    ...(options?.getInboxMessages
-      ? { getInboxMessages: options.getInboxMessages }
-      : {}),
+    ...(options?.ports ? { ports: options.ports } : {}),
   });
 
   if (!result.permissionDenied && result.errors === 0) {
@@ -503,35 +578,24 @@ export async function syncTodayBankSms(options?: {
   return result;
 }
 
-// ============================================================================
-// 10. syncMissedBankSmsSinceLastCatchup (Dart lines 224-255)
-// ============================================================================
-
-/**
- * Scans missed bank SMS since the last catch-up timestamp cursor.
- *
- * Mirrors Dart: `Future<TodaySmsSyncResult> syncMissedBankSmsSinceLastCatchup() async`
- */
 export async function syncMissedBankSmsSinceLastCatchup(options?: {
-  getInboxMessages?: GetInboxMessagesFn;
+  ports?: SmsIngestionPorts;
   checkSmsPermission?: () => Promise<boolean>;
 }): Promise<TodaySmsSyncResult> {
-  if (Platform.OS !== "android") {
+  const platformOS = options?.ports?.platformOS ?? Platform.OS;
+  if (platformOS !== "android") {
     return createTodaySmsSyncResult();
   }
 
-  let isGranted = true;
-  if (options?.checkSmsPermission) {
-    isGranted = await options.checkSmsPermission();
-  }
-
+  const isGranted = await resolveSmsPermission(options);
   if (!isGranted) {
     return createTodaySmsSyncResult({ permissionDenied: true });
   }
 
-  await getAtmCashTransferCutoff();
+  const nowFn = options?.ports?.now ?? (() => new Date());
+  await getAtmCashTransferCutoff(nowFn);
 
-  const scanEndedAt = new Date();
+  const scanEndedAt = nowFn();
   const todayStart = startOfDay(scanEndedAt);
   const lastCatchupAt = await getLastSmsCatchupAt();
 
@@ -541,13 +605,11 @@ export async function syncMissedBankSmsSinceLastCatchup(options?: {
     lastCatchupAt.getTime() <= scanEndedAt.getTime();
 
   const result = await syncBankSmsRange({
-    start: hasCursor ? lastCatchupAt! : todayStart,
+    start: hasCursor ? lastCatchupAt : todayStart,
     includeStart: !hasCursor,
     end: scanEndedAt,
     includeEnd: true,
-    ...(options?.getInboxMessages
-      ? { getInboxMessages: options.getInboxMessages }
-      : {}),
+    ...(options?.ports ? { ports: options.ports } : {}),
   });
 
   if (!result.permissionDenied && result.errors === 0) {
@@ -557,67 +619,54 @@ export async function syncMissedBankSmsSinceLastCatchup(options?: {
   return result;
 }
 
-// ============================================================================
-// 11. syncBankSmsRange (Dart lines 257-286)
-// ============================================================================
-
-/**
- * Queries inbox SMS within a timestamp range using the custom Expo module's
- * `getInboxMessages()` async function.
- *
- * Mirrors Dart: `Future<TodaySmsSyncResult> _syncBankSmsRange(...) async`
- */
 export async function syncBankSmsRange({
   start,
   includeStart,
   end,
   includeEnd,
-  getInboxMessages,
+  ports,
 }: {
   start: Date;
   includeStart: boolean;
   end: Date;
   includeEnd: boolean;
-  getInboxMessages?: GetInboxMessagesFn;
+  ports?: SmsIngestionPorts;
 }): Promise<TodaySmsSyncResult> {
-  const fromMs = start.getTime();
-  const toMs = end.getTime();
+  const lowerBound = start.getTime().toString();
+  const upperBound = end.getTime().toString();
 
-  // Replaces Telephony.instance.getInboxSms with custom module's getInboxMessages()
-  const rawMessages = getInboxMessages
-    ? await getInboxMessages({ fromMs, toMs })
-    : [];
+  const startFilter = includeStart
+    ? SmsFilter.where(SmsColumn.DATE).greaterThanOrEqualTo(lowerBound)
+    : SmsFilter.where(SmsColumn.DATE).greaterThan(lowerBound);
+  const filter = includeEnd
+    ? startFilter.and(SmsColumn.DATE).lessThanOrEqualTo(upperBound)
+    : startFilter.and(SmsColumn.DATE).lessThan(upperBound);
 
-  const filteredMessages = rawMessages.filter((message) => {
-    const time = message.date ?? 0;
-    const meetsStart = includeStart ? time >= fromMs : time > fromMs;
-    const meetsEnd = includeEnd ? time <= toMs : time < toMs;
-    return meetsStart && meetsEnd;
-  });
+  try {
+    const messages = await scanInboxSmsInBatches({
+      columns: [
+        SmsColumn.ID,
+        SmsColumn.ADDRESS,
+        SmsColumn.BODY,
+        SmsColumn.DATE,
+        SmsColumn.SUBSCRIPTION_ID,
+      ],
+      filter,
+      sortOrder: [new OrderBy(SmsColumn.DATE, Sort.DESC)],
+      batchSize: 50,
+      ...(ports?.inboxReader ? { reader: ports.inboxReader } : {}),
+    });
 
-  // Sort descending by date (OrderBy(SmsColumn.DATE, sort: Sort.DESC))
-  filteredMessages.sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
-
-  return processInboxMessages(
-    filteredMessages,
-    getInboxMessages ? { getInboxMessages } : undefined,
-  );
+    return await processInboxMessages(messages, ports ? { ports } : undefined);
+  } catch {
+    return createTodaySmsSyncResult({ errors: 1 });
+  }
 }
 
-// ============================================================================
-// 12. processInboxMessages (Dart lines 288-356)
-// ============================================================================
-
-/**
- * Iterates through a list of inbox messages, checks bank relevance,
- * and passes each to processMessageInternal.
- *
- * Mirrors Dart: `Future<TodaySmsSyncResult> _processInboxMessages(List<SmsMessage> messages) async`
- */
 export async function processInboxMessages(
-  messages: InboxSmsMessage[],
+  messages: readonly SmsMessage[],
   options?: {
-    getInboxMessages?: GetInboxMessagesFn;
+    ports?: SmsIngestionPorts;
   },
 ): Promise<TodaySmsSyncResult> {
   let processed = 0;
@@ -629,38 +678,38 @@ export async function processInboxMessages(
 
   for (const message of messages) {
     const body = message.body;
-    const address = message.address;
-    if (body == null || address == null) {
+    const address = message.originatingAddress;
+    if (!body || !address) {
       skipped++;
       continue;
     }
 
-    const bank = await getRelevantBank(address);
+    const bank = await getRelevantBank(address, {
+      allowRemoteFetch: false,
+      ...(options?.ports?.config ? { config: options.ports.config } : {}),
+    });
     if (bank == null) {
       skipped++;
       continue;
     }
 
     processed++;
-    const messageDate = message.date != null ? new Date(message.date) : null;
-
-    const parsedMessageId =
-      message.id != null
-        ? typeof message.id === "number"
-          ? message.id
-          : parseInt(String(message.id), 10)
+    const messageDate =
+      message.timestamp != null && message.timestamp > 0
+        ? new Date(message.timestamp)
         : null;
+    const sourceMessageId = normalizeMessageId(message.id);
 
     try {
       const result = await processMessageInternal(body, address, {
         messageDate,
-        sourceMessageId: Number.isNaN(parsedMessageId) ? null : parsedMessageId,
+        sourceMessageId,
         sourceSubscriptionId: message.subscriptionId ?? null,
         notifyUser: false,
         recordFailure: false,
-        ...(options?.getInboxMessages
-          ? { getInboxMessages: options.getInboxMessages }
-          : {}),
+        allowRemoteBankFetch: false,
+        allowRemotePatternFetch: false,
+        ...(options?.ports ? { ports: options.ports } : {}),
       });
 
       switch (result.status) {
@@ -678,9 +727,8 @@ export async function processInboxMessages(
           skipped++;
           break;
       }
-    } catch (e) {
+    } catch {
       errors++;
-      console.log(`debug: Error processing SMS: ${e}`);
     }
   }
 
@@ -695,47 +743,17 @@ export async function processInboxMessages(
 }
 
 // ============================================================================
-// 13. isRelevantMessage (Dart lines 358-369)
+// Bank Relevance & Parsing Helpers
 // ============================================================================
 
-/**
- * Checks if the message address matches any of our known bank codes.
- *
- * Mirrors Dart: `static Future<bool> isRelevantMessage(...) async`
- */
-export async function isRelevantMessage(
-  address: string | null | undefined,
-  options?: {
-    allowRemoteBankFetch?: boolean;
-  },
-): Promise<boolean> {
-  if (address == null) return false;
-  const bank = await getRelevantBank(address, {
-    allowRemoteFetch: options?.allowRemoteBankFetch ?? true,
-  });
-  return bank != null;
-}
-
-// ============================================================================
-// 14. getRelevantBank (Dart lines 371-387)
-// ============================================================================
-
-/**
- * Identifies the bank associated with the sender address.
- *
- * Mirrors Dart: `static Future<Bank?> getRelevantBank(...) async`
- */
-export async function getRelevantBank(
-  address: string | null | undefined,
-  options?: {
-    allowRemoteFetch?: boolean;
-  },
-): Promise<Bank | null> {
-  if (address == null) return null;
-
+async function resolveBanks(options?: {
+  allowRemoteFetch?: boolean;
+  config?: SmsConfigPort;
+}): Promise<Bank[]> {
   const allowRemoteFetch = options?.allowRemoteFetch ?? true;
-
-  // Fetch banks with caching
+  if (options?.config?.getBanks) {
+    return options.config.getBanks({ allowRemoteFetch });
+  }
   if (
     _cachedBanks == null ||
     (allowRemoteFetch && !_cachedBanksLoadedWithRemoteFetch)
@@ -743,28 +761,40 @@ export async function getRelevantBank(
     _cachedBanks = await getBanks({ allowRemoteFetch });
     _cachedBanksLoadedWithRemoteFetch = allowRemoteFetch;
   }
-
-  return findBestBankForSenderAddress(address, _cachedBanks ?? []);
+  return _cachedBanks ?? [];
 }
 
-// ============================================================================
-// 15. sanitizeAmount (Dart lines 389-415)
-// ============================================================================
+export async function isRelevantMessage(
+  address: string | null | undefined,
+  options?: {
+    allowRemoteBankFetch?: boolean;
+    config?: SmsConfigPort;
+  },
+): Promise<boolean> {
+  if (address == null) return false;
+  const bank = await getRelevantBank(address, {
+    allowRemoteFetch: options?.allowRemoteBankFetch ?? true,
+    ...(options?.config ? { config: options.config } : {}),
+  });
+  return bank != null;
+}
 
-/**
- * Sanitizes numeric amount strings from SMS into floating-point numbers.
- *
- * Mirrors Dart: `static double sanitizeAmount(String? raw)`
- */
+export async function getRelevantBank(
+  address: string | null | undefined,
+  options?: {
+    allowRemoteFetch?: boolean;
+    config?: SmsConfigPort;
+  },
+): Promise<Bank | null> {
+  if (address == null) return null;
+  const banks = await resolveBanks(options);
+  return findBestBankForSenderAddress(address, banks);
+}
+
 export function sanitizeAmount(raw: string | null | undefined): number {
   if (raw == null) return 0.0;
 
-  let cleaned = raw.trim();
-
-  // Remove all characters except digits and decimal points
-  cleaned = cleaned.replace(/[^0-9.]/g, "");
-
-  // If multiple dots exist, keep only the first valid decimal
+  let cleaned = raw.trim().replace(/[^0-9.]/g, "");
   const firstDot = cleaned.indexOf(".");
   if (firstDot !== -1) {
     cleaned =
@@ -772,9 +802,8 @@ export function sanitizeAmount(raw: string | null | undefined): number {
       cleaned.substring(firstDot + 1).replace(/\./g, "");
   }
 
-  // If the string ends with a dot, add a zero: "12." -> "12.0"
   if (cleaned.endsWith(".")) {
-    cleaned = cleaned + "0";
+    cleaned = `${cleaned}0`;
   }
 
   if (cleaned.length === 0) return 0.0;
@@ -783,58 +812,41 @@ export function sanitizeAmount(raw: string | null | undefined): number {
   return Number.isNaN(parsed) ? 0.0 : parsed;
 }
 
-// ============================================================================
-// 16. recordFailedParse (Dart lines 417-434)
-// ============================================================================
-
-/**
- * Persists an unparsed SMS into FailedParseRepository for debugging / reviews.
- *
- * Mirrors Dart: `static Future<void> _recordFailedParse(...) async`
- */
 export async function recordFailedParse({
   address,
   body,
   reason,
   timestamp,
   bankId,
+  ports,
 }: {
   address: string;
   body: string;
   reason: string;
   timestamp?: Date | null;
   bankId?: number | null;
+  ports?: SmsIngestionPorts;
 }): Promise<void> {
-  if (bankId != null && !(await hasRegisteredAccountForBank(bankId))) {
+  if (
+    bankId != null &&
+    !(await hasRegisteredAccountForBank(bankId, ports?.registeredAccounts))
+  ) {
     return;
   }
 
-  const failedRecord: FailedParse = {
-    address,
+  const { business } = ensureBusinessContext();
+  const failedRecord = createFailedParse({
+    business_id: business.id,
+    sender: address,
     body,
     reason,
-    timestamp: (timestamp ?? new Date()).toISOString(),
-    bankId: bankId ?? null,
-  };
+    received_at: (timestamp ?? new Date()).toISOString(),
+  });
 
-  // === TRANSLATED REPOSITORY CALL (COMMENTED OUT) ===
-  // In Dart:
-  // await FailedParseRepository().add(FailedParse(address: address, body: body, reason: reason, timestamp: ...));
-  // In Expo SQLite / Supabase Repository:
-  // const failedParseRepo = createFailedParseRepository(db);
-  // await failedParseRepo.add(failedRecord);
-  // console.log(`debug: Failed parse recorded for ${address}: ${reason}`);
+  const storedRecord = addFailedParse(failedRecord);
+  await ports?.notifier?.onFailedParse?.(storedRecord);
 }
 
-// ============================================================================
-// 17. looksLikeTransactionMessage (Dart lines 436-489)
-// ============================================================================
-
-/**
- * Checks heuristics on message body to detect financial transactions.
- *
- * Mirrors Dart: `static bool _looksLikeTransactionMessage(String messageBody)`
- */
 export function looksLikeTransactionMessage(messageBody: string): boolean {
   const normalized = messageBody.toLowerCase().replace(/\s+/g, " ").trim();
   if (normalized.length === 0) return false;
@@ -890,41 +902,14 @@ export function looksLikeTransactionMessage(messageBody: string): boolean {
   return hasTransactionKeyword && (hasSupportingKeyword || hasMonetaryAmount);
 }
 
-// ============================================================================
-// 18. hasRegisteredAccountForBank (Dart lines 491-494)
-// ============================================================================
-
-/**
- * Checks whether user has added at least one account for the given bank ID.
- *
- * Mirrors Dart: `static Future<bool> _hasRegisteredAccountForBank(int bankId) async`
- */
 export async function hasRegisteredAccountForBank(
   bankId: number,
+  registeredAccounts?: readonly Account[],
 ): Promise<boolean> {
-  // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-  // In Dart:
-  // final accounts = await AccountRepository().getAccounts();
-  // return accounts.any((account) => account.bank == bankId);
-  //
-  // In Expo SQLite Repository:
-  // const accountRepo = createAccountRepository(db);
-  // const accounts = await accountRepo.getAccounts();
-  // return accounts.some((a) => a.bank === bankId);
-
-  // Default true to allow processing unless explicitly filtered by caller
-  return true;
+  const accounts = registeredAccounts ?? getAccounts();
+  return accounts.some((account) => account.bank_id === bankId);
 }
 
-// ============================================================================
-// 19. containsAny (Dart lines 496-501)
-// ============================================================================
-
-/**
- * Returns true if text contains any string in values.
- *
- * Mirrors Dart: `static bool _containsAny(String text, List<String> values)`
- */
 export function containsAny(text: string, values: readonly string[]): boolean {
   for (const value of values) {
     if (text.includes(value)) return true;
@@ -932,15 +917,6 @@ export function containsAny(text: string, values: readonly string[]): boolean {
   return false;
 }
 
-// ============================================================================
-// 20. normalizeSmsComparisonText (Dart lines 503-505)
-// ============================================================================
-
-/**
- * Normalizes text for comparing SMS bodies.
- *
- * Mirrors Dart: `static String _normalizeSmsComparisonText(String value)`
- */
 export function normalizeSmsComparisonText(value: string): string {
   return value
     .toLowerCase()
@@ -948,15 +924,6 @@ export function normalizeSmsComparisonText(value: string): string {
     .trim();
 }
 
-// ============================================================================
-// 21. smsComparisonTokens (Dart lines 507-512)
-// ============================================================================
-
-/**
- * Splits normalized SMS into alphanumeric tokens with length >= 2.
- *
- * Mirrors Dart: `static Set<String> _smsComparisonTokens(String value)`
- */
 export function smsComparisonTokens(value: string): Set<string> {
   const tokens = normalizeSmsComparisonText(value)
     .split(/\s+/)
@@ -964,23 +931,19 @@ export function smsComparisonTokens(value: string): Set<string> {
   return new Set(tokens);
 }
 
-// ============================================================================
-// 22. bodiesLookRelated (Dart lines 514-534)
-// ============================================================================
-
-/**
- * Heuristic comparison between original SMS and candidate inbox copy.
- *
- * Mirrors Dart: `static bool _bodiesLookRelated(String originalBody, String inboxBody)`
- */
 export function bodiesLookRelated(
   originalBody: string,
   inboxBody: string,
+  options?: { allowIdentical?: boolean },
 ): boolean {
   const original = normalizeSmsComparisonText(originalBody);
   const inbox = normalizeSmsComparisonText(inboxBody);
   if (original.length === 0 || inbox.length === 0) return false;
-  if (original === inbox) return originalBody.trim() !== inboxBody.trim();
+  if (original === inbox) {
+    return options?.allowIdentical
+      ? true
+      : originalBody.trim() !== inboxBody.trim();
+  }
   if (inbox.includes(original) || original.includes(inbox)) return true;
 
   const originalTokens = smsComparisonTokens(originalBody);
@@ -1000,15 +963,6 @@ export function bodiesLookRelated(
   return overlap / smallerSetSize >= 0.7;
 }
 
-// ============================================================================
-// 23. canonicalInboxCandidateScore (Dart lines 536-575)
-// ============================================================================
-
-/**
- * Scores an inbox SMS candidate against an original broadcast SMS.
- *
- * Mirrors Dart: `static int _canonicalInboxCandidateScore(...)`
- */
 export function canonicalInboxCandidateScore({
   message,
   originalSenderAddress,
@@ -1016,18 +970,20 @@ export function canonicalInboxCandidateScore({
   anchor,
   bank,
   banks,
+  allowIdentical = false,
 }: {
-  message: InboxSmsMessage;
+  message: SmsMessage;
   originalSenderAddress: string;
   originalBody: string;
   anchor: Date;
   bank: Bank;
-  banks: Bank[];
+  banks: readonly Bank[];
+  allowIdentical?: boolean;
 }): number {
   const body = message.body;
-  const address = message.address;
-  if (body == null || address == null) return -1;
-  if (!bodiesLookRelated(originalBody, body)) return -1;
+  const address = message.originatingAddress;
+  if (!body || !address) return -1;
+  if (!bodiesLookRelated(originalBody, body, { allowIdentical })) return -1;
 
   const normalizedOriginalSender = normalizeBankSenderToken(
     originalSenderAddress,
@@ -1039,7 +995,8 @@ export function canonicalInboxCandidateScore({
 
   if (!sameBank) return -1;
 
-  const messageTime = message.date == null ? anchor : new Date(message.date);
+  const messageTime =
+    message.timestamp > 0 ? new Date(message.timestamp) : anchor;
   const distanceMs = Math.abs(messageTime.getTime() - anchor.getTime());
   if (distanceMs > _canonicalInboxLookupWindowMs) return -1;
 
@@ -1052,47 +1009,48 @@ export function canonicalInboxCandidateScore({
   return score;
 }
 
-// ============================================================================
-// 24. findCanonicalInboxCopy (Dart lines 577-628)
-// ============================================================================
-
-/**
- * Looks up canonical SMS inbox copy using `getInboxMessages()` async function.
- *
- * Mirrors Dart: `static Future<SmsMessage?> _findCanonicalInboxCopy(...) async`
- */
 export async function findCanonicalInboxCopy({
   originalBody,
   senderAddress,
   messageDate,
   bank,
   banks,
-  getInboxMessages,
+  allowIdentical = false,
+  ports,
 }: {
   originalBody: string;
   senderAddress: string;
   messageDate: Date | null;
   bank: Bank;
-  banks: Bank[];
-  getInboxMessages?: GetInboxMessagesFn;
-}): Promise<InboxSmsMessage | null> {
-  const anchor = messageDate ?? new Date();
-  const lowerBound = anchor.getTime() - _canonicalInboxLookupWindowMs;
-  const upperBound = Date.now() + _canonicalInboxLookupFutureSlackMs;
+  banks: readonly Bank[];
+  allowIdentical?: boolean;
+  ports?: SmsIngestionPorts;
+}): Promise<SmsMessage | null> {
+  const nowMs = (ports?.now ?? (() => new Date()))().getTime();
+  const anchor = messageDate ?? new Date(nowMs);
+  const lowerBound = (anchor.getTime() - _canonicalInboxLookupWindowMs).toString();
+  const upperBound = (nowMs + _canonicalInboxLookupFutureSlackMs).toString();
 
-  // Replaces Telephony.instance.getInboxSms with getInboxMessages() from custom Expo module
-  const rawMessages = getInboxMessages
-    ? await getInboxMessages({ fromMs: lowerBound, toMs: upperBound })
-    : [];
+  const filter = SmsFilter.where(SmsColumn.DATE)
+    .greaterThanOrEqualTo(lowerBound)
+    .and(SmsColumn.DATE)
+    .lessThanOrEqualTo(upperBound);
 
-  const messages = rawMessages.filter((m) => {
-    const t = m.date ?? 0;
-    return t >= lowerBound && t <= upperBound;
+  const queryFn = ports?.inboxReader ?? getInboxSms;
+  const messages = await queryFn({
+    columns: [
+      SmsColumn.ID,
+      SmsColumn.ADDRESS,
+      SmsColumn.BODY,
+      SmsColumn.DATE,
+      SmsColumn.SUBSCRIPTION_ID,
+    ],
+    filter,
+    sortOrder: [new OrderBy(SmsColumn.DATE, Sort.DESC)],
+    limit: 50,
   });
 
-  messages.sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
-
-  let best: InboxSmsMessage | null = null;
+  let best: SmsMessage | null = null;
   let bestScore = -1;
 
   for (const message of messages) {
@@ -1103,6 +1061,7 @@ export async function findCanonicalInboxCopy({
       anchor,
       bank,
       banks,
+      allowIdentical,
     });
     if (score > bestScore) {
       best = message;
@@ -1113,15 +1072,6 @@ export async function findCanonicalInboxCopy({
   return best;
 }
 
-// ============================================================================
-// 25. retryCanonicalInboxCopy (Dart lines 630-684)
-// ============================================================================
-
-/**
- * Retries parse with canonical inbox SMS copy if first broadcast parse had no pattern.
- *
- * Mirrors Dart: `static Future<ParseResult?> _retryCanonicalInboxCopy(...) async`
- */
 export async function retryCanonicalInboxCopy({
   originalBody,
   senderAddress,
@@ -1131,7 +1081,7 @@ export async function retryCanonicalInboxCopy({
   skipAutoCategorization,
   allowRemoteBankFetch,
   allowRemotePatternFetch,
-  getInboxMessages,
+  ports,
 }: {
   originalBody: string;
   senderAddress: string;
@@ -1141,17 +1091,16 @@ export async function retryCanonicalInboxCopy({
   skipAutoCategorization: boolean;
   allowRemoteBankFetch: boolean;
   allowRemotePatternFetch: boolean;
-  getInboxMessages?: GetInboxMessagesFn;
+  ports?: SmsIngestionPorts;
 }): Promise<ParseResult | null> {
-  // console.log(
-  // "debug: Looking for canonical inbox copy before failed parse review",
-  // );
-  const banks = await getBanks({ allowRemoteFetch: allowRemoteBankFetch });
+  const banks = await resolveBanks({
+    allowRemoteFetch: allowRemoteBankFetch,
+    ...(ports?.config ? { config: ports.config } : {}),
+  });
+  const sleepFn = ports?.sleep ?? defaultSleep;
 
   for (let attempt = 0; attempt < _canonicalInboxLookupAttempts; attempt++) {
-    await new Promise((resolve) =>
-      setTimeout(resolve, _canonicalInboxLookupDelayMs),
-    );
+    await sleepFn(_canonicalInboxLookupDelayMs);
 
     const inboxMessage = await findCanonicalInboxCopy({
       originalBody,
@@ -1159,30 +1108,24 @@ export async function retryCanonicalInboxCopy({
       messageDate,
       bank,
       banks,
-      ...(getInboxMessages ? { getInboxMessages } : {}),
+      ...(ports ? { ports } : {}),
     });
 
-    if (inboxMessage?.body == null || inboxMessage?.address == null) {
+    if (!inboxMessage?.body || !inboxMessage?.originatingAddress) {
       continue;
     }
 
-    console.log("debug: Retrying parse with canonical inbox SMS copy");
     const inboxDate =
-      inboxMessage.date == null ? messageDate : new Date(inboxMessage.date);
-
-    const parsedId =
-      inboxMessage.id != null
-        ? typeof inboxMessage.id === "number"
-          ? inboxMessage.id
-          : parseInt(String(inboxMessage.id), 10)
-        : null;
+      inboxMessage.timestamp > 0
+        ? new Date(inboxMessage.timestamp)
+        : messageDate;
 
     const result = await processMessageInternal(
       inboxMessage.body,
-      inboxMessage.address,
+      inboxMessage.originatingAddress,
       {
         messageDate: inboxDate,
-        sourceMessageId: Number.isNaN(parsedId) ? null : parsedId,
+        sourceMessageId: normalizeMessageId(inboxMessage.id),
         sourceSubscriptionId: inboxMessage.subscriptionId ?? null,
         notifyUser: false,
         skipDashenExpenseDuplicates,
@@ -1190,7 +1133,7 @@ export async function retryCanonicalInboxCopy({
         allowRemoteBankFetch,
         allowRemotePatternFetch,
         recordFailure: false,
-        ...(getInboxMessages ? { getInboxMessages } : {}),
+        ...(ports ? { ports } : {}),
       },
     );
 
@@ -1205,72 +1148,24 @@ export async function retryCanonicalInboxCopy({
   return null;
 }
 
-// ============================================================================
-// 26. bankById (Dart lines 686-691)
-// ============================================================================
-
-/**
- * Finds a bank by its unique integer identifier.
- *
- * Mirrors Dart: `static Bank? _bankById(List<Bank> banks, int bankId)`
- */
-export function bankById(banks: readonly Bank[], bankId: number): Bank | null {
+export function bankById(
+  banks: readonly Bank[],
+  bankId: number,
+): Bank | null {
   for (const bank of banks) {
     if (bank.id === bankId) return bank;
   }
   return null;
 }
 
-// ============================================================================
-// 27. saveUpdatedAccountBalance (Dart lines 693-710)
-// ============================================================================
-
-/**
- * Updates an account's balance in storage.
- *
- * Mirrors Dart: `static Future<void> _saveUpdatedAccountBalance(...) async`
- */
-export async function saveUpdatedAccountBalance(
-  account: Account,
-  newBalance: number,
-): Promise<void> {
-  const updated: Account = {
-    ...account,
-    balance: newBalance,
-  };
-
-  // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-  // In Dart:
-  // await accRepo.saveAccount(updated);
-  //
-  // In Expo SQLite Repository:
-  // const accountRepo = createAccountRepository(db);
-  // await accountRepo.saveAccount(updated);
-
-  // console.log(`debug: Account balance updated for ${account.accountHolderName}: ${newBalance}`);
-}
-
-// ============================================================================
-// 28. isAtmWithdrawal (Dart lines 712-728)
-// ============================================================================
-
-/**
- * Detects whether extracted transaction details represent an ATM cash withdrawal.
- *
- * Mirrors Dart: `static bool _isAtmWithdrawal(Map<String, dynamic> details, String messageBody)`
- */
 export function isAtmWithdrawal(
-  details: Record<string, unknown>,
+  details: Pick<ParsedTransactionDetails, "type" | "patternDescription">,
   messageBody: string,
 ): boolean {
-  const type = String(details["type"] ?? "").toUpperCase();
+  const type = String(details.type ?? "").toUpperCase();
   if (type !== "DEBIT") return false;
 
-  const description =
-    typeof details["patternDescription"] === "string"
-      ? (details["patternDescription"] as string).toLowerCase()
-      : null;
-
+  const description = details.patternDescription?.toLowerCase() ?? null;
   if (description != null && description.includes("atm")) {
     return true;
   }
@@ -1279,101 +1174,77 @@ export function isAtmWithdrawal(
   return normalizedBody.includes("atm") && normalizedBody.includes("withdraw");
 }
 
-// ============================================================================
-// 29. ensureCashAccount (Dart lines 730-743)
-// ============================================================================
-
-/**
- * Ensures a local cash wallet account exists in storage.
- *
- * Mirrors Dart: `static Future<void> _ensureCashAccount() async`
- */
-export async function ensureCashAccount(): Promise<void> {
-  // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-  // In Dart:
-  // final accountRepo = AccountRepository();
-  // final accounts = await accountRepo.getAccounts();
-  // final hasCash = accounts.any((a) => a.bank == CashConstants.bankId);
-  // if (hasCash) return;
-  // final cashAccount = Account(accountNumber: CashConstants.defaultAccountNumber, bank: CashConstants.bankId, balance: 0.0, accountHolderName: CashConstants.defaultAccountHolderName);
-  // await accountRepo.saveAccount(cashAccount);
-  // console.log("debug: Ensured cash account exists");
-}
-
-// ============================================================================
-// 30. createCashTransactionForAtmWithdrawal (Dart lines 745-782)
-// ============================================================================
-
-/**
- * Automatically creates a CREDIT cash transaction when money is withdrawn from an ATM.
- *
- * Mirrors Dart: `static Future<void> _createCashTransactionForAtmWithdrawal(...) async`
- */
 export async function createCashTransactionForAtmWithdrawal(
   withdrawal: Transaction,
   existingTransactions: readonly Transaction[],
-): Promise<void> {
-  const bankId = withdrawal.bankId;
-  if (bankId == null || bankId === CASH_CONSTANTS.BANK_ID) return;
+  ports?: SmsIngestionPorts,
+): Promise<Transaction | null> {
+  const bankId = withdrawal.bank_id;
+  if (bankId == null || bankId === CASH_CONSTANTS.BANK_ID) return null;
 
-  if (await isWithdrawalBeforeCashCutoff(withdrawal)) {
-    // console.log(
-    //   `debug: Skipping historical ATM cash transfer for ${withdrawal.reference}`,
-    // );
-    return;
+  if (await isWithdrawalBeforeCashCutoff(withdrawal, ports?.now)) {
+    return null;
   }
 
-  const cashReference = buildAtmReference(withdrawal.reference);
-  if (existingTransactions.some((t) => t.reference === cashReference)) {
-    return;
+  const cashReference = buildAtmReference(withdrawal.reference ?? "");
+  if (!cashReference) return null;
+  if (
+    existingTransactions.some((t) => t.reference === cashReference) ||
+    getTransactionByReference(cashReference, withdrawal.business_id) != null
+  ) {
+    return null;
   }
 
-  await ensureCashAccount();
-  const currentCashBalance =
-    await currentCashWalletBalance(existingTransactions);
+  const cashAccount = ensureCashAccount({
+    businessId: withdrawal.business_id,
+    branchId: withdrawal.branch_id,
+  });
+  const currentCashBalance = currentCashWalletBalance(existingTransactions, {
+    businessId: withdrawal.business_id,
+    branchId: withdrawal.branch_id,
+  });
+  const nowIso = (ports?.now ?? (() => new Date()))().toISOString();
 
   const cashTransaction = createTransaction({
+    business_id: withdrawal.business_id,
+    branch_id: withdrawal.branch_id,
+    account_id: cashAccount.id,
+    bank_id: CASH_CONSTANTS.BANK_ID,
     amount: withdrawal.amount,
+    currency_code: withdrawal.currency_code,
     reference: cashReference,
     creditor: "ATM withdrawal",
-    time: withdrawal.time ?? new Date().toISOString(),
-    bankId: CASH_CONSTANTS.BANK_ID,
     type: "CREDIT",
-    currentBalance: (currentCashBalance + withdrawal.amount).toFixed(2),
-    transactionLink: withdrawal.reference,
-    accountNumber: CASH_CONSTANTS.DEFAULT_ACCOUNT_NUMBER,
+    status: "CLEARED",
+    flow_type: "INTERNAL_TRANSFER",
+    current_balance: Number(
+      (currentCashBalance + withdrawal.amount).toFixed(2),
+    ),
+    transaction_link: withdrawal.reference,
+    account_number: CASH_CONSTANTS.DEFAULT_ACCOUNT_NUMBER,
+    owner_account_number: CASH_CONSTANTS.DEFAULT_ACCOUNT_NUMBER,
+    source_type: withdrawal.source_type,
+    source_fingerprint: `cash_atm_${withdrawal.source_fingerprint}`,
+    captured_at: nowIso,
+    sms_received_at: withdrawal.sms_received_at,
+    transaction_at: withdrawal.transaction_at,
   });
 
-  // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-  // In Dart:
-  // await TransactionRepository().saveTransaction(cashTransaction);
-  // In Expo SQLite Repository:
-  // const txRepo = createTransactionRepository(db);
-  // await txRepo.saveTransaction(cashTransaction);
-
-  // console.log(`debug: Cash transaction created for ATM withdrawal: ${cashReference}`);
+  upsertTransaction(cashTransaction);
+  return cashTransaction;
 }
 
-// ============================================================================
-// 31. currentCashWalletBalance (Dart lines 784-802)
-// ============================================================================
-
-/**
- * Calculates current cash wallet balance from accounts base + transactions delta.
- *
- * Mirrors Dart: `static Future<double> _currentCashWalletBalance(...) async`
- */
-export async function currentCashWalletBalance(
+export function currentCashWalletBalance(
   existingTransactions: readonly Transaction[],
-): Promise<number> {
-  // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-  // In Dart:
-  // final accounts = await AccountRepository().getAccounts();
-  // final accountBase = accounts.where((a) => a.bank == CashConstants.bankId).fold(0.0, (s, a) => s + a.balance);
-  const accountBase = 0.0;
+  options?: { businessId?: string; branchId?: string | null },
+): number {
+  const accountBase = getAccountsForBank(CASH_CONSTANTS.BANK_ID, {
+    ...options,
+    ensureCash: false,
+  }).reduce((sum, account) => sum + account.balance, 0.0);
 
   const txDelta = existingTransactions
-    .filter((t) => t.bankId === CASH_CONSTANTS.BANK_ID)
+    .filter((t) => t.bank_id === CASH_CONSTANTS.BANK_ID)
     .reduce((sum, transaction) => {
       if (transaction.type === "DEBIT") return sum - transaction.amount;
       if (transaction.type === "CREDIT") return sum + transaction.amount;
@@ -1383,225 +1254,89 @@ export async function currentCashWalletBalance(
   return accountBase + txDelta;
 }
 
-// ============================================================================
-// 32. isWithdrawalBeforeCashCutoff (Dart lines 804-810)
-// ============================================================================
-
-/**
- * Checks whether an ATM withdrawal occurred before the profile cutoff date.
- *
- * Mirrors Dart: `static Future<bool> _isWithdrawalBeforeCashCutoff(Transaction withdrawal) async`
- */
 export async function isWithdrawalBeforeCashCutoff(
   withdrawal: Transaction,
+  now?: () => Date,
 ): Promise<boolean> {
-  if (!withdrawal.time) return false;
-  const withdrawalTime = new Date(withdrawal.time);
+  const effectiveIso = withdrawal.transaction_at ?? withdrawal.sms_received_at;
+  if (!effectiveIso) return false;
+  const withdrawalTime = new Date(effectiveIso);
   if (Number.isNaN(withdrawalTime.getTime())) return false;
 
-  const cutoff = await getAtmCashTransferCutoff();
+  const cutoff = await getAtmCashTransferCutoff(now);
   return withdrawalTime.getTime() < cutoff.getTime();
 }
 
-// ============================================================================
-// 33. getAtmCashTransferCutoff (Dart lines 812-833)
-// ============================================================================
+export async function getAtmCashTransferCutoff(
+  now?: () => Date,
+): Promise<Date> {
+  const activeId = getActiveBusiness()?.id ?? "default";
+  const key = `${_atmCashCutoffPrefPrefix}${activeId}`;
+  const existingIso = getPreferencesStorage().getString(key);
 
-/**
- * Resolves the ATM cash cutoff timestamp for the active profile.
- *
- * Mirrors Dart: `static Future<DateTime> _getAtmCashTransferCutoff() async`
- */
-export async function getAtmCashTransferCutoff(): Promise<Date> {
-  // === TRANSLATED PREFERENCES / REPOSITORY CALL (COMMENTED OUT) ===
-  // In Dart:
-  // final profileRepo = ProfileRepository();
-  // final activeProfileId = await profileRepo.getActiveProfileId();
-  // final key = '$_atmCashCutoffPrefPrefix${activeProfileId ?? "default"}';
-  // final prefs = await SharedPreferences.getInstance();
-  // const existingIso = prefs.getString(key);
-  // ...
-  const key = `${_atmCashCutoffPrefPrefix}default`;
-  const existingIso = _memoryPreferences.get(key);
-
-  if (typeof existingIso === "string") {
+  if (existingIso) {
     const parsed = new Date(existingIso);
     if (!Number.isNaN(parsed.getTime())) return parsed;
   }
 
-  const cutoff = new Date();
-  _memoryPreferences.set(key, cutoff.toISOString());
-  await cleanupHistoricalAtmCashTransactions(cutoff);
+  const cutoff = (now ?? (() => new Date()))();
+  getPreferencesStorage().set(key, cutoff.toISOString());
   return cutoff;
 }
 
-// ============================================================================
-// 34. startOfDay (Dart lines 835-837)
-// ============================================================================
-
-/**
- * Returns midnight (00:00:00.000) for a given date.
- *
- * Mirrors Dart: `static DateTime _startOfDay(DateTime date)`
- */
 export function startOfDay(date: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
-// ============================================================================
-// 35. getLastSmsCatchupAt (Dart lines 839-844)
-// ============================================================================
-
-/**
- * Reads the last SMS catchup timestamp from persistent storage.
- *
- * Mirrors Dart: `static Future<DateTime?> _getLastSmsCatchupAt() async`
- */
-export async function getLastSmsCatchupAt(): Promise<Date | null> {
-  // === TRANSLATED PREFERENCE CALL (COMMENTED OUT) ===
-  // In Dart:
-  // final prefs = await SharedPreferences.getInstance();
-  // final raw = prefs.getInt(await _lastSmsCatchupPrefKey());
-  const key = await lastSmsCatchupPrefKey();
-  const raw = _memoryPreferences.get(key);
-
-  if (typeof raw === "number") {
-    return new Date(raw);
-  }
-  return null;
-}
-
-// ============================================================================
-// 36. setLastSmsCatchupAt (Dart lines 846-852)
-// ============================================================================
-
-/**
- * Persists the last SMS catchup timestamp into persistent storage.
- *
- * Mirrors Dart: `static Future<void> _setLastSmsCatchupAt(DateTime time) async`
- */
-export async function setLastSmsCatchupAt(time: Date): Promise<void> {
-  // === TRANSLATED PREFERENCE CALL (COMMENTED OUT) ===
-  // In Dart:
-  // final prefs = await SharedPreferences.getInstance();
-  // await prefs.setInt(await _lastSmsCatchupPrefKey(), time.millisecondsSinceEpoch);
-  const key = await lastSmsCatchupPrefKey();
-  _memoryPreferences.set(key, time.getTime());
-}
-
-// ============================================================================
-// 37. lastSmsCatchupPrefKey (Dart lines 854-860)
-// ============================================================================
-
-/**
- * Generates the storage key for SMS catchup cursor based on active profile.
- *
- * Mirrors Dart: `static Future<String> _lastSmsCatchupPrefKey() async`
- */
 export async function lastSmsCatchupPrefKey(): Promise<string> {
-  // === TRANSLATED REPOSITORY CALL (COMMENTED OUT) ===
-  // In Dart:
-  // final profileRepo = ProfileRepository();
-  // final activeProfileId = await profileRepo.getActiveProfileId();
-  // return activeProfileId != null ? '$_lastSmsCatchupPrefPrefix$activeProfileId' : '${_lastSmsCatchupPrefPrefix}default';
-  return `${_lastSmsCatchupPrefPrefix}default`;
+  const activeId = getActiveBusiness()?.id ?? "default";
+  return `${_lastSmsCatchupPrefPrefix}${activeId}`;
 }
 
-// ============================================================================
-// 38. cleanupHistoricalAtmCashTransactions (Dart lines 862-885)
-// ============================================================================
-
-/**
- * Deletes historical ATM cash transactions created prior to the cutoff date.
- *
- * Mirrors Dart: `static Future<void> _cleanupHistoricalAtmCashTransactions(DateTime cutoff) async`
- */
-export async function cleanupHistoricalAtmCashTransactions(
-  cutoff: Date,
-): Promise<void> {
-  // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-  // In Dart:
-  // final txRepo = TransactionRepository();
-  // final transactions = await txRepo.getTransactions();
-  // final staleReferences = transactions.where((transaction) {
-  //   if (transaction.bankId != CashConstants.bankId) return false;
-  //   if (!transaction.reference.startsWith(CashConstants.atmReferencePrefix)) return false;
-  //   final txTime = DateTime.tryParse(transaction.time ?? '');
-  //   if (txTime == null) return false;
-  //   return txTime.isBefore(cutoff);
-  // }).map((t) => t.reference).toList();
-  // if (staleReferences.isEmpty) return;
-  // await txRepo.deleteTransactionsByReferences(staleReferences);
-  // console.log(`debug: Historical ATM cash cleanup executed for cutoff ${cutoff.toISOString()}`);
+export async function getLastSmsCatchupAt(): Promise<Date | null> {
+  const key = await lastSmsCatchupPrefKey();
+  const raw = getPreferencesStorage().getString(key);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return new Date(parsed);
 }
 
-// ============================================================================
-// 39. isDashenExactDuplicate (Dart lines 887-906)
-// ============================================================================
+export async function setLastSmsCatchupAt(time: Date): Promise<void> {
+  const key = await lastSmsCatchupPrefKey();
+  getPreferencesStorage().set(key, String(time.getTime()));
+}
 
-/**
- * Checks for Dashen Bank exact duplicate transaction by amount and balance.
- *
- * Mirrors Dart: `static bool _isDashenExactDuplicate(...)`
- */
 export function isDashenExactDuplicate(
-  details: Record<string, unknown>,
+  details: ParsedTransactionDetails,
   existingTransactions: readonly Transaction[],
 ): boolean {
-  const bankId = details["bankId"];
-  const type = String(details["type"] ?? "").toUpperCase();
-  const amount = details["amount"];
-
-  if (bankId !== _dashenBankId || typeof amount !== "number") {
+  if (details.bankId !== _dashenBankId || typeof details.amount !== "number") {
     return false;
   }
 
   return hasExactAmountAndBalanceDuplicate({
-    bankId,
-    type,
-    amount,
-    currentBalance:
-      details["currentBalance"] != null
-        ? String(details["currentBalance"])
-        : undefined,
-    accountNumber:
-      details["accountNumber"] != null
-        ? String(details["accountNumber"])
-        : undefined,
-    existingTransactions: [...existingTransactions],
+    bankId: details.bankId,
+    type: details.type,
+    amount: details.amount,
+    currentBalance: details.currentBalance,
+    accountNumber: details.accountNumber,
+    existingTransactions,
   });
 }
 
-// ============================================================================
-// 40. findSmsSourceDuplicate (Dart lines 908-944)
-// ============================================================================
-
-/**
- * Finds an existing transaction linked to the same SMS source ID or fingerprint.
- *
- * Mirrors Dart: `static Transaction? _findSmsSourceDuplicate(...)`
- */
 export function findSmsSourceDuplicate(
-  details: Record<string, unknown>,
+  params: {
+    sourceType: string;
+    sourceMessageId: string | null;
+    sourceFingerprint: string | null;
+  },
   existingTransactions: readonly Transaction[],
 ): Transaction | null {
-  const sourceType =
-    typeof details["sourceType"] === "string"
-      ? (details["sourceType"] as string).trim()
-      : null;
+  if (params.sourceType.trim() !== "sms") return null;
 
-  if (sourceType !== "sms") return null;
-
-  const sourceMessageId =
-    typeof details["sourceMessageId"] === "string"
-      ? (details["sourceMessageId"] as string).trim()
-      : null;
-
-  const sourceFingerprint =
-    typeof details["sourceFingerprint"] === "string"
-      ? (details["sourceFingerprint"] as string).trim()
-      : null;
-
+  const sourceMessageId = params.sourceMessageId?.trim() ?? null;
+  const sourceFingerprint = params.sourceFingerprint?.trim() ?? null;
   const hasMessageId = sourceMessageId != null && sourceMessageId.length > 0;
   const hasFingerprint =
     sourceFingerprint != null && sourceFingerprint.length > 0;
@@ -1609,21 +1344,23 @@ export function findSmsSourceDuplicate(
   if (!hasMessageId && !hasFingerprint) return null;
 
   for (const transaction of existingTransactions) {
-    if (transaction.sourceType !== "sms") continue;
+    if (transaction.source_type !== "sms") continue;
 
-    if (hasFingerprint && transaction.sourceFingerprint === sourceFingerprint) {
+    if (
+      hasFingerprint &&
+      transaction.source_fingerprint === sourceFingerprint
+    ) {
       return transaction;
     }
 
-    if (!hasMessageId || transaction.sourceMessageId !== sourceMessageId) {
+    if (!hasMessageId || transaction.source_message_id !== sourceMessageId) {
       continue;
     }
 
-    const existingFingerprint = transaction.sourceFingerprint?.trim();
+    const existingFingerprint = transaction.source_fingerprint?.trim();
     if (
       !hasFingerprint ||
-      existingFingerprint == null ||
-      existingFingerprint.length === 0 ||
+      !existingFingerprint ||
       existingFingerprint === sourceFingerprint
     ) {
       return transaction;
@@ -1633,15 +1370,6 @@ export function findSmsSourceDuplicate(
   return null;
 }
 
-// ============================================================================
-// 41. captureTransactionSourceSms (Dart lines 946-970)
-// ============================================================================
-
-/**
- * Persists the raw SMS and originating metadata associated with a transaction.
- *
- * Mirrors Dart: `static Future<void> _captureTransactionSourceSms(...) async`
- */
 export async function captureTransactionSourceSms({
   transactionReference,
   body,
@@ -1653,40 +1381,26 @@ export async function captureTransactionSourceSms({
   body: string;
   senderAddress: string;
   receivedAt?: Date | null;
-  messageId?: number | string | null;
+  messageId?: string | number | null;
 }): Promise<void> {
   const reference = transactionReference.trim();
   if (reference.length === 0 || body.trim().length === 0) return;
 
-  const record: TransactionSourceSms = createTransactionSourceSms({
-    transactionReference: reference,
+  const record = createTransactionSourceSmsRecord({
+    transaction_reference: reference,
     body,
-    senderAddress: senderAddress.trim(),
-    receivedAt: receivedAt ?? null,
-    messageId: messageId != null ? String(messageId) : null,
+    sender_address: senderAddress,
+    received_at: receivedAt ? receivedAt.toISOString() : null,
+    message_id: normalizeMessageId(messageId),
   });
 
-  // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-  // In Dart:
-  // await TransactionSourceSmsRepository().upsert(TransactionSourceSms(...));
-  // In Expo SQLite Repository:
-  // const sourceSmsRepo = createTransactionSourceSmsRepository(db);
-  // await sourceSmsRepo.upsert(record);
-
-  // console.log(`debug: Captured source SMS for ${reference}`);
+  saveTransactionSourceSms(record);
 }
 
-// ============================================================================
-// 42. showTransactionNotificationUnlessSelfTransfer (Dart lines 972-984)
-// ============================================================================
-
-/**
- * Serial queue wrapper to prevent racing notifications for the same transaction.
- *
- * Mirrors Dart: `static Future<void> _showTransactionNotificationUnlessSelfTransfer(...) async`
- */
 export async function showTransactionNotificationUnlessSelfTransfer(
   transaction: Transaction,
+  bank: Bank | null,
+  ports?: SmsIngestionPorts,
 ): Promise<void> {
   const previousTurn = _transactionNotificationTurn;
   let resolveCurrentTurn: () => void;
@@ -1698,52 +1412,107 @@ export async function showTransactionNotificationUnlessSelfTransfer(
 
   try {
     await previousTurn;
-    await showTransactionNotificationUnlessSelfTransferNow(transaction);
+
+    try {
+      const transactions = getAllTransactions(transaction.business_id);
+      const banks = await resolveBanks({
+        allowRemoteFetch: false,
+        ...(ports?.config ? { config: ports.config } : {}),
+      });
+      const accounts =
+        ports?.registeredAccounts ??
+        getAccounts({
+          businessId: transaction.business_id,
+          branchId: transaction.branch_id,
+        });
+      const categories = ports?.categories ?? [];
+      const suppressedTransactions = transactionsToSuppress({
+        transaction,
+        transactions,
+        banks,
+        accounts,
+        categories,
+      });
+
+      if (suppressedTransactions.length > 0) {
+        const dismissedKeys = new Set<string>();
+        for (const suppressed of suppressedTransactions) {
+          const key = suppressed.reference ?? suppressed.id;
+          if (dismissedKeys.has(key)) continue;
+          dismissedKeys.add(key);
+
+          if (ports?.notifier?.dismissTransactionNotification) {
+            await ports.notifier.dismissTransactionNotification(suppressed);
+          } else {
+            await dismissTransactionNotification(suppressed);
+          }
+        }
+        return;
+      }
+    } catch {
+      // Proceed to dispatch notification if self-transfer check fails
+    }
+
+    if (ports?.notifier?.showTransactionNotification) {
+      await ports.notifier.showTransactionNotification({ transaction, bank });
+    } else {
+      await showTransactionNotification({ transaction, bank });
+    }
   } finally {
     resolveCurrentTurn!();
   }
 }
 
-// ============================================================================
-// 43. showTransactionNotificationUnlessSelfTransferNow (Dart lines 986-1029)
-// ============================================================================
+function resolveAutoCategorySelection(params: {
+  businessId: string;
+  type: string | null;
+  receiver: string | null;
+  creditor: string | null;
+}): { primaryCategoryId: string | null; categoryIds: string[] | null } {
+  const clean = (value: string | null): string | null => {
+    const trimmed = value?.trim();
+    if (!trimmed) return null;
+    return trimmed.replace(/\s+/g, " ");
+  };
 
-/**
- * Displays user notification after verifying this is not a self-transfer between own accounts.
- *
- * Mirrors Dart: `static Future<void> _showTransactionNotificationUnlessSelfTransferNow(...) async`
- */
-export async function showTransactionNotificationUnlessSelfTransferNow(
-  transaction: Transaction,
-): Promise<void> {
-  try {
-    // === TRANSLATED NOTIFICATION / REPOSITORY CALLS (COMMENTED OUT) ===
-    // In Dart:
-    // final transactions = await TransactionRepository().getTransactions();
-    // final banks = await _bankConfigService.getBanks(allowRemoteFetch: false);
-    // final accounts = await AccountRepository().getAccounts();
-    // final categories = await CategoryRepository().getCategories();
-    // final suppressedTransactions = _selfTransferNotificationResolver.transactionsToSuppress(...);
-    // if (suppressedTransactions.isNotEmpty) { return; }
-    // await NotificationService.instance.showTransactionNotification(transaction: transaction, bankId: transaction.bankId);
-    // console.log(
-    //   `debug: Notification triggered for transaction: ${transaction.reference}`,
-    // );
-  } catch (error) {
-    // console.log(`debug: Could not check self-transfer notification: ${error}`);
+  const receiver = clean(params.receiver);
+  const creditor = clean(params.creditor);
+  const isCredit = (params.type ?? "").trim().toUpperCase() === "CREDIT";
+  const counterparty = isCredit
+    ? (creditor ?? receiver)
+    : (receiver ?? creditor);
+  if (!counterparty) {
+    return { primaryCategoryId: null, categoryIds: null };
   }
+
+  const flow = flowForTransactionType(params.type);
+  const rules = findMatchingAutoCategoryRules({
+    business_id: params.businessId,
+    counterparty,
+    flow,
+  });
+  if (rules.length === 0) {
+    return { primaryCategoryId: null, categoryIds: null };
+  }
+
+  const ids = normalizeCategoryIds({
+    ids: rules.map((r) => r.category_id),
+    primaryCategoryId:
+      rules.find((r) => r.is_primary)?.category_id ?? rules[0]!.category_id,
+  });
+  const primaryCategoryId = resolvePrimaryCategoryId({
+    categoryId:
+      rules.find((r) => r.is_primary)?.category_id ?? rules[0]!.category_id,
+    categoryIds: ids,
+  });
+
+  return { primaryCategoryId, categoryIds: ids };
 }
 
 // ============================================================================
-// 44. processMessage (Dart lines 1032-1105)
+// Primary Ingestion Entry Points
 // ============================================================================
 
-/**
- * Primary public entry point to process an SMS into a Transaction.
- * Enriches SIM-based wallets via canonical inbox lookup when necessary.
- *
- * Mirrors Dart: `static Future<Transaction?> processMessage(...) async`
- */
 export async function processMessage(
   messageBody: string,
   senderAddress: string,
@@ -1754,15 +1523,16 @@ export async function processMessage(
     skipAutoCategorization?: boolean;
     allowRemoteBankFetch?: boolean;
     allowRemotePatternFetch?: boolean;
-    sourceMessageId?: number | null;
+    sourceMessageId?: string | number | null;
     sourceSubscriptionId?: number | null;
-    getInboxMessages?: GetInboxMessagesFn;
+    ports?: SmsIngestionPorts;
   },
 ): Promise<Transaction | null> {
+  const ports = options?.ports;
   let effectiveBody = messageBody;
   let effectiveSender = senderAddress;
   let effectiveDate = options?.messageDate ?? null;
-  let effectiveMessageId = options?.sourceMessageId ?? null;
+  let effectiveMessageId = normalizeMessageId(options?.sourceMessageId);
   let effectiveSubscriptionId = options?.sourceSubscriptionId ?? null;
 
   const allowRemoteBankFetch = options?.allowRemoteBankFetch ?? true;
@@ -1776,12 +1546,15 @@ export async function processMessage(
     try {
       const bank = await getRelevantBank(senderAddress, {
         allowRemoteFetch: allowRemoteBankFetch,
+        ...(ports?.config ? { config: ports.config } : {}),
       });
 
-      if (bank?.simBased === true) {
-        const banks = await getBanks({
+      if (bank?.sim_based === true) {
+        const banks = await resolveBanks({
           allowRemoteFetch: allowRemoteBankFetch,
+          ...(ports?.config ? { config: ports.config } : {}),
         });
+        const sleepFn = ports?.sleep ?? defaultSleep;
 
         for (
           let attempt = 0;
@@ -1789,9 +1562,7 @@ export async function processMessage(
           attempt++
         ) {
           if (attempt > 0) {
-            await new Promise((resolve) =>
-              setTimeout(resolve, _canonicalInboxLookupDelayMs),
-            );
+            await sleepFn(_canonicalInboxLookupDelayMs);
           }
 
           const inboxMessage = await findCanonicalInboxCopy({
@@ -1800,36 +1571,27 @@ export async function processMessage(
             messageDate: options?.messageDate ?? null,
             bank,
             banks,
-            ...(options?.getInboxMessages
-              ? { getInboxMessages: options.getInboxMessages }
-              : {}),
+            allowIdentical: true,
+            ...(ports ? { ports } : {}),
           });
 
-          if (inboxMessage?.body == null || inboxMessage?.address == null) {
+          if (!inboxMessage?.body || !inboxMessage?.originatingAddress) {
             continue;
           }
 
           effectiveBody = inboxMessage.body;
-          effectiveSender = inboxMessage.address;
+          effectiveSender = inboxMessage.originatingAddress;
           effectiveDate =
-            inboxMessage.date == null
-              ? (options?.messageDate ?? null)
-              : new Date(inboxMessage.date);
-
-          const parsedId =
-            inboxMessage.id != null
-              ? typeof inboxMessage.id === "number"
-                ? inboxMessage.id
-                : parseInt(String(inboxMessage.id), 10)
-              : null;
-
-          effectiveMessageId = Number.isNaN(parsedId) ? null : parsedId;
+            inboxMessage.timestamp > 0
+              ? new Date(inboxMessage.timestamp)
+              : (options?.messageDate ?? null);
+          effectiveMessageId = normalizeMessageId(inboxMessage.id);
           effectiveSubscriptionId = inboxMessage.subscriptionId ?? null;
           break;
         }
       }
-    } catch (error) {
-      // console.log(`debug: Could not enrich incoming SMS ownership: ${error}`);
+    } catch {
+      // Proceed with incoming broadcast payload when canonical lookup is unavailable
     }
   }
 
@@ -1843,23 +1605,12 @@ export async function processMessage(
     allowRemoteBankFetch,
     allowRemotePatternFetch,
     recordFailure: true,
-    ...(options?.getInboxMessages
-      ? { getInboxMessages: options.getInboxMessages }
-      : {}),
+    ...(ports ? { ports } : {}),
   });
 
   return result.transaction ?? null;
 }
 
-// ============================================================================
-// 45. retryFailedParse (Dart lines 1107-1127)
-// ============================================================================
-
-/**
- * Re-attempts parsing a previously failed SMS without triggering error notifications.
- *
- * Mirrors Dart: `static Future<ParseResult> retryFailedParse(...) async`
- */
 export async function retryFailedParse(
   messageBody: string,
   senderAddress: string,
@@ -1867,34 +1618,25 @@ export async function retryFailedParse(
     messageDate?: Date | null;
     skipDashenExpenseDuplicates?: boolean;
     skipAutoCategorization?: boolean;
-    sourceMessageId?: number | null;
+    sourceMessageId?: string | number | null;
     sourceSubscriptionId?: number | null;
-    getInboxMessages?: GetInboxMessagesFn;
+    ports?: SmsIngestionPorts;
   },
 ): Promise<ParseResult> {
   return processMessageInternal(messageBody, senderAddress, {
     messageDate: options?.messageDate ?? null,
-    sourceMessageId: options?.sourceMessageId ?? null,
+    sourceMessageId: normalizeMessageId(options?.sourceMessageId),
     sourceSubscriptionId: options?.sourceSubscriptionId ?? null,
     notifyUser: false,
     skipDashenExpenseDuplicates: options?.skipDashenExpenseDuplicates ?? true,
     skipAutoCategorization: options?.skipAutoCategorization ?? false,
+    allowRemoteBankFetch: false,
+    allowRemotePatternFetch: false,
     recordFailure: false,
-    ...(options?.getInboxMessages
-      ? { getInboxMessages: options.getInboxMessages }
-      : {}),
+    ...(options?.ports ? { ports: options.ports } : {}),
   });
 }
 
-// ============================================================================
-// 46. processMessageInternal (Dart lines 1129-1506)
-// ============================================================================
-
-/**
- * Complete internal parsing, dedup, account attribution, and transaction saving pipeline.
- *
- * Mirrors Dart: `static Future<ParseResult> _processMessageInternal(...) async`
- */
 export async function processMessageInternal(
   messageBody: string,
   senderAddress: string,
@@ -1906,13 +1648,12 @@ export async function processMessageInternal(
     allowRemoteBankFetch?: boolean;
     allowRemotePatternFetch?: boolean;
     recordFailure?: boolean;
-    sourceMessageId?: number | null;
+    sourceMessageId?: string | null;
     sourceSubscriptionId?: number | null;
-    getInboxMessages?: GetInboxMessagesFn;
+    ports?: SmsIngestionPorts;
   },
 ): Promise<ParseResult> {
-  console.log(`debug: Processing message: ${messageBody}`);
-
+  const ports = options?.ports;
   const allowRemoteBankFetch = options?.allowRemoteBankFetch ?? true;
   const allowRemotePatternFetch = options?.allowRemotePatternFetch ?? false;
   const notifyUser = options?.notifyUser ?? false;
@@ -1921,18 +1662,17 @@ export async function processMessageInternal(
     options?.skipDashenExpenseDuplicates ?? true;
   const skipAutoCategorization = options?.skipAutoCategorization ?? false;
   const messageDate = options?.messageDate ?? null;
-  const sourceMessageId = options?.sourceMessageId ?? null;
+  const sourceMessageId = normalizeMessageId(options?.sourceMessageId);
   const sourceSubscriptionId = options?.sourceSubscriptionId ?? null;
 
   // 1. Identify Bank
-  const bank = await getRelevantBank(senderAddress, {
+  const banks = await resolveBanks({
     allowRemoteFetch: allowRemoteBankFetch,
+    ...(ports?.config ? { config: ports.config } : {}),
   });
+  const bank = findBestBankForSenderAddress(senderAddress, banks);
 
   if (bank == null) {
-    // console.log(
-    //   `debug: No bank found for address ${senderAddress} - skipping processing.`,
-    // );
     return createParseResult({
       status: ParseStatus.noBank,
       reason: "No matching bank",
@@ -1952,22 +1692,22 @@ export async function processMessageInternal(
       reason: "Ignored Telebirr airtime receipt acknowledgement",
     });
   }
-  // Check if the user has a registered account for this bank
-  // 3. Registered Account Check
-  // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-  // In Dart:
-  // final registeredAccounts = await AccountRepository().getAccounts();
-  // final hasRegisteredAccount = registeredAccounts.any((a) => a.bank == bank.id);
-  // In Expo SQLite Repository:
-  // const accountRepo = createAccountRepository(db);
-  // const registeredAccounts = await accountRepo.getAccounts();
-  const registeredAccounts: Account[] = [];
-  const hasRegisteredAccount = await hasRegisteredAccountForBank(bank.id);
 
+  // 3. Ensure active business context & check registered accounts
+  const { business: activeBusiness, branch: activeBranch } =
+    ensureBusinessContext();
+
+  const registeredAccounts =
+    ports?.registeredAccounts ??
+    getAccounts({
+      businessId: activeBusiness.id,
+      branchId: activeBranch.id,
+    });
+  const hasRegisteredAccount = await hasRegisteredAccountForBank(
+    bank.id,
+    registeredAccounts,
+  );
   if (!hasRegisteredAccount) {
-    console.log(
-      `debug: No registered account for bank ${bank.name} (${bank.id}) - skipping.`,
-    );
     return createParseResult({
       status: ParseStatus.unregisteredBank,
       reason: "No registered account for this bank",
@@ -1975,42 +1715,26 @@ export async function processMessageInternal(
   }
 
   // 4. Load SMS Patterns
-  const patterns = await getPatterns(allowRemotePatternFetch);
+  const patterns = await (ports?.config?.getPatterns ?? getPatterns)(
+    allowRemotePatternFetch,
+  );
   const relevantPatterns = patterns.filter((p) => p.bankId === bank.id);
-  // console.log(
-  // `debug: Loaded ${relevantPatterns.length} native SMS patterns for ${bank.name}`,
-  // );
 
   // 5. Pattern Parsing
-  debugSms(messageBody);
-  const cleanedMessageBody = cleanSmsText(messageBody);
+  (ports?.config?.debugSms ?? debugSms)(messageBody);
+  const cleanedMessageBody = (ports?.config?.cleanSmsText ?? cleanSmsText)(
+    messageBody,
+  );
 
-  let details: Record<string, any> | null = await extractTransactionDetails(
+  const details = await extractTransactionDetails(
     cleanedMessageBody,
     senderAddress,
     messageDate,
     relevantPatterns,
-    _cachedBanks ? { banks: _cachedBanks } : {},
+    { banks },
   );
 
-  // Fallback Parser (TODO(deferred): fallback_sms_parser)
-  /*
-  if (details == null && FallbackSmsParser.isEnabled) {
-    // console.log(`debug: Trying fallback SMS parser for ${bank.name}`);
-    details = await FallbackSmsParser.extractTransactionDetails({
-      messageBody: cleanedMessageBody,
-      senderAddress,
-      messageDate,
-      bank,
-    });
-  }
-  */
-
   if (details == null) {
-    console.log(
-      `debug: No matching pattern found for message from ${senderAddress}`,
-    );
-
     if (notifyUser && recordFailure) {
       try {
         const canonicalResult = await retryCanonicalInboxCopy({
@@ -2022,9 +1746,7 @@ export async function processMessageInternal(
           skipAutoCategorization,
           allowRemoteBankFetch,
           allowRemotePatternFetch,
-          ...(options?.getInboxMessages
-            ? { getInboxMessages: options.getInboxMessages }
-            : {}),
+          ...(ports ? { ports } : {}),
         });
 
         if (canonicalResult != null) {
@@ -2034,37 +1756,26 @@ export async function processMessageInternal(
           ) {
             await showTransactionNotificationUnlessSelfTransfer(
               canonicalResult.transaction,
+              bank,
+              ports,
             );
           }
           return canonicalResult;
         }
-      } catch (e) {
-        // console.log(`debug: Canonical inbox retry failed: ${e}`);
+      } catch {
+        // Canonical inbox retry failed; fall through to failed parse recording
       }
     }
 
     if (recordFailure && looksLikeTransactionMessage(messageBody)) {
-      if (notifyUser) {
-        // === TRANSLATED NOTIFICATION REVIEW (COMMENTED OUT) ===
-        // In Dart:
-        // final reviewEnabled = await NotificationSettingsService.instance.isFailedParseReviewNotificationsEnabled();
-        // if (reviewEnabled) { ... }
-        await recordFailedParse({
-          address: senderAddress,
-          body: messageBody,
-          reason: "No matching pattern found",
-          timestamp: messageDate,
-          bankId: bank.id,
-        });
-      } else {
-        await recordFailedParse({
-          address: senderAddress,
-          body: messageBody,
-          reason: "No matching pattern found",
-          timestamp: messageDate,
-          bankId: bank.id,
-        });
-      }
+      await recordFailedParse({
+        address: senderAddress,
+        body: messageBody,
+        reason: "No matching pattern found",
+        timestamp: messageDate,
+        bankId: bank.id,
+        ...(ports ? { ports } : {}),
+      });
     }
 
     return createParseResult({
@@ -2073,66 +1784,44 @@ export async function processMessageInternal(
     });
   }
 
-  // console.log(`debug: Extracted details: ${JSON.stringify(details)}`);
-
-  // Date preference logic
-  if (messageDate != null && details["time"] == null) {
-    details["time"] = messageDate.toISOString();
-  } else if (messageDate != null && details["time"] != null) {
-    // Prefer broadcast/inbox message date for historical consistency
-    details["time"] = messageDate.toISOString();
-  }
-
-  // Ownership resolution
   const parsedBankId =
-    typeof details["bankId"] === "number" ? details["bankId"] : bank.id;
-
+    typeof details.bankId === "number" ? details.bankId : bank.id;
   const ownershipBank =
-    parsedBankId === bank.id
-      ? bank
-      : bankById(
-          await getBanks({ allowRemoteFetch: allowRemoteBankFetch }),
-          parsedBankId,
-        );
+    parsedBankId === bank.id ? bank : bankById(banks, parsedBankId);
 
-  let resolvedOwner: Account | null = null;
-  if (ownershipBank != null) {
+  let resolvedOwnership: ReturnType<typeof resolveSmsOwnershipWithSource> = null;
+  if (ownershipBank != null && registeredAccounts.length > 0) {
     const bankAccounts = registeredAccounts.filter(
-      (account) => account.bank === parsedBankId,
+      (account) => account.bank_id === parsedBankId,
     );
-
-    const greetingName = accountHolderNameFromGreeting(
-      messageBody,
-      bankAccounts,
-    );
-
-    resolvedOwner = resolveSmsOwnership({
+    resolvedOwnership = resolveSmsOwnershipWithSource({
       bank: ownershipBank,
       accounts: bankAccounts,
       messageBody,
-      parsedAccountNumber: details["accountNumber"]?.toString(),
-      sourceSubscriptionId: sourceSubscriptionId ?? null,
+      parsedAccountNumber: details.accountNumber ?? null,
+      sourceSubscriptionId,
     });
-
-    if (resolvedOwner != null) {
-      details["ownerAccountNumber"] = resolvedOwner.accountNumber;
-      details["ownerAssignmentSource"] = "automatic";
-
+    if (resolvedOwnership != null) {
       if (sourceSubscriptionId != null && sourceSubscriptionId >= 0) {
-        details["sourceSubscriptionId"] = sourceSubscriptionId;
+        const greetingName = accountHolderNameFromGreeting(
+          messageBody,
+          bankAccounts,
+        );
         if (greetingName != null) {
-          // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-          // In Dart:
-          // await AccountRepository().bindSmsSubscription(accountNumber: resolvedOwner.accountNumber, bank: parsedBankId, subscriptionId: sourceSubscriptionId);
-          // In Expo SQLite Repository:
-          // await accountRepo.bindSmsSubscription({ accountNumber: resolvedOwner.accountNumber, bank: parsedBankId, subscriptionId: sourceSubscriptionId });
-          // console.log(`debug: Bound SMS subscription ${sourceSubscriptionId} to ${resolvedOwner.accountNumber}`);
+          bindSmsSubscription({
+            accountId: resolvedOwnership.account.id,
+            accountNumber: resolvedOwnership.account.account_number_masked,
+            bankId: parsedBankId,
+            subscriptionId: sourceSubscriptionId,
+            businessId: activeBusiness.id,
+            branchId: activeBranch.id,
+          });
         }
       }
     }
   }
+  const resolvedOwner = resolvedOwnership?.account ?? null;
 
-  // Attach SMS source identity
   const smsSource = createSmsTransactionSourceFromParts({
     bankId: parsedBankId,
     ...(sourceMessageId != null ? { messageId: sourceMessageId } : {}),
@@ -2141,94 +1830,153 @@ export async function processMessageInternal(
     ...(messageDate != null ? { dateMillis: messageDate.getTime() } : {}),
   });
 
-  Object.assign(details, smsTransactionSourceToJson(smsSource));
+  const scopedReference = scopeSmsReference({
+    bankId: parsedBankId,
+    reference: details.reference ?? null,
+    transactionType: details.type,
+    hasIdentity: hasSmsSourceIdentity(smsSource),
+  });
 
-  // Scoped reference
-  details["reference"] = scopeSmsReference(
-    parsedBankId,
-    details["reference"]?.toString(),
-    details["type"]?.toString(),
+  const effectiveNow = (ports?.now ?? (() => new Date()))();
+  const capturedAtIso = effectiveNow.toISOString();
+  const smsReceivedAtIso = messageDate != null ? messageDate.toISOString() : null;
+  const transactionAtIso =
+    messageDate != null ? messageDate.toISOString() : details.time;
+  const transactionTimeInferred =
+    messageDate == null && details.rawtime == null;
+
+  const sourceFingerprint =
+    smsSource.sourceFingerprint ??
+    `sms|fallback|${parsedBankId}|${scopedReference ?? capturedAtIso}`;
+
+  // 6. 3-Stage Deduplication against real MMKV v4 transactions
+  const existingTx = getAllTransactions(activeBusiness.id);
+
+  const smsSourceDuplicate = findSmsSourceDuplicate(
+    {
+      sourceType: "sms",
+      sourceMessageId: smsSource.sourceMessageId ?? null,
+      sourceFingerprint,
+    },
+    existingTx,
   );
-
-  // 6. Check Duplicate Transaction
-  // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-  // In Dart:
-  // TransactionRepository txRepo = TransactionRepository();
-  // List<Transaction> existingTx = await txRepo.getTransactions();
-  // In Expo SQLite Repository:
-  // const txRepo = createTransactionRepository(db);
-  // const existingTx = await txRepo.getTransactions();
-  const existingTx: Transaction[] = [];
-
-  const smsSourceDuplicate = findSmsSourceDuplicate(details, existingTx);
   if (smsSourceDuplicate != null) {
-    if (resolvedOwner != null) {
-      // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-      // In Dart:
-      // await txRepo.updateTransactionOwnership(reference: smsSourceDuplicate.reference, ownerAccountNumber: resolvedOwner.accountNumber, ...);
-    }
-    await captureTransactionSourceSms({
-      transactionReference: smsSourceDuplicate.reference,
-      body: messageBody,
-      senderAddress,
-      receivedAt: messageDate,
-      messageId: sourceMessageId,
+    batch(() => {
+      const shouldUpdateOwner =
+        resolvedOwner != null && !hasManualOwnerAssignment(smsSourceDuplicate);
+      const shouldEnrichSourceIds =
+        (smsSourceDuplicate.source_message_id == null &&
+          smsSource.sourceMessageId != null) ||
+        (smsSourceDuplicate.source_subscription_id == null &&
+          sourceSubscriptionId != null);
+
+      if (shouldUpdateOwner || shouldEnrichSourceIds) {
+        upsertTransaction(
+          copyTransactionWith(smsSourceDuplicate, {
+            ...(shouldUpdateOwner && resolvedOwner
+              ? {
+                  account_id: resolvedOwner.id,
+                  owner_account_number: resolvedOwner.account_number_masked,
+                  owner_assignment_source: automaticOwnerAssignment,
+                }
+              : {}),
+            ...(smsSourceDuplicate.source_message_id == null &&
+            smsSource.sourceMessageId != null
+              ? { source_message_id: smsSource.sourceMessageId }
+              : {}),
+            ...(smsSourceDuplicate.source_subscription_id == null &&
+            sourceSubscriptionId != null
+              ? { source_subscription_id: sourceSubscriptionId }
+              : {}),
+          }),
+        );
+      }
+
+      if (smsSourceDuplicate.reference) {
+        void captureTransactionSourceSms({
+          transactionReference: smsSourceDuplicate.reference,
+          body: messageBody,
+          senderAddress,
+          receivedAt: messageDate,
+          messageId: sourceMessageId,
+        });
+      }
     });
-    // console.log("debug: Duplicate SMS source skipped");
+
     return createParseResult({
       status: ParseStatus.duplicate,
       reason: "Duplicate SMS source",
     });
   }
 
-  const newRef = details["reference"] as string | undefined;
-  if (newRef != null && existingTx.some((t) => t.reference === newRef)) {
-    // console.log("debug: Duplicate transaction skipped");
-    if (resolvedOwner != null) {
-      // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-      // In Dart:
-      // await txRepo.updateTransactionOwnership(reference: newRef, ownerAccountNumber: resolvedOwner.accountNumber, ...);
-    }
-    await captureTransactionSourceSms({
-      transactionReference: newRef,
-      body: messageBody,
-      senderAddress,
-      receivedAt: messageDate,
-      messageId: sourceMessageId,
-    });
-
-    if (isAtmWithdrawal(details, messageBody)) {
-      try {
-        const existing = existingTx.find((t) => t.reference === newRef);
-        if (existing) {
-          await createCashTransactionForAtmWithdrawal(existing, existingTx);
+  if (scopedReference != null) {
+    const exactRefDuplicate = existingTx.find(
+      (t) => t.reference === scopedReference,
+    );
+    if (exactRefDuplicate) {
+      batch(() => {
+        if (
+          resolvedOwner != null &&
+          !hasManualOwnerAssignment(exactRefDuplicate)
+        ) {
+          upsertTransaction(
+            copyTransactionWith(exactRefDuplicate, {
+              account_id: resolvedOwner.id,
+              owner_account_number: resolvedOwner.account_number_masked,
+              owner_assignment_source: automaticOwnerAssignment,
+              ...(sourceSubscriptionId != null
+                ? { source_subscription_id: sourceSubscriptionId }
+                : {}),
+              ...(sourceMessageId != null
+                ? { source_message_id: sourceMessageId }
+                : {}),
+            }),
+          );
         }
-      } catch (e) {
-        // console.log(`debug: Error reconciling cash transfer: ${e}`);
-      }
-    }
 
-    if (recordFailure) {
-      await recordFailedParse({
-        address: senderAddress,
-        body: messageBody,
-        reason: `Duplicate transaction ${newRef}`,
-        timestamp: messageDate,
-        bankId: parsedBankId,
+        void captureTransactionSourceSms({
+          transactionReference: scopedReference,
+          body: messageBody,
+          senderAddress,
+          receivedAt: messageDate,
+          messageId: sourceMessageId,
+        });
+      });
+
+      if (isAtmWithdrawal(details, messageBody)) {
+        try {
+          await createCashTransactionForAtmWithdrawal(
+            exactRefDuplicate,
+            existingTx,
+            ports,
+          );
+        } catch {
+          // Ignore non-fatal ATM cash leg failure on duplicate
+        }
+      }
+
+      if (recordFailure) {
+        await recordFailedParse({
+          address: senderAddress,
+          body: messageBody,
+          reason: `Duplicate transaction ${scopedReference}`,
+          timestamp: messageDate,
+          bankId: parsedBankId,
+          ...(ports ? { ports } : {}),
+        });
+      }
+
+      return createParseResult({
+        status: ParseStatus.duplicate,
+        reason: `Duplicate transaction ${scopedReference}`,
       });
     }
-
-    return createParseResult({
-      status: ParseStatus.duplicate,
-      reason: `Duplicate transaction ${newRef}`,
-    });
   }
 
   if (
     skipDashenExpenseDuplicates &&
     isDashenExactDuplicate(details, existingTx)
   ) {
-    // console.log("debug: Duplicate Dashen transaction skipped by amount and balance");
     if (recordFailure) {
       await recordFailedParse({
         address: senderAddress,
@@ -2236,6 +1984,7 @@ export async function processMessageInternal(
         reason: "Duplicate Dashen transaction by amount and balance",
         timestamp: messageDate,
         bankId: parsedBankId,
+        ...(ports ? { ports } : {}),
       });
     }
     return createParseResult({
@@ -2244,59 +1993,95 @@ export async function processMessageInternal(
     });
   }
 
-  // Update account balance
-  if (resolvedOwner != null && details["currentBalance"] != null) {
-    const newBalance = sanitizeAmount(String(details["currentBalance"]));
-    await saveUpdatedAccountBalance(resolvedOwner, newBalance);
-  }
+  // 7. Auto-Categorization & Canonical Transaction Build
+  const autoCategories = skipAutoCategorization
+    ? { primaryCategoryId: null, categoryIds: null }
+    : resolveAutoCategorySelection({
+        businessId: activeBusiness.id,
+        type: details.type,
+        receiver: details.receiver ?? null,
+        creditor: details.creditor ?? null,
+      });
 
-  // 7. Save Transaction
-  const newTx = createTransactionFromJson(details);
-
-  // === TRANSLATED REPOSITORY METHOD (COMMENTED OUT) ===
-  // In Dart:
-  // await txRepo.saveTransaction(newTx, skipAutoCategorization: skipAutoCategorization);
-  // final savedTx = await txRepo.getTransactionByReference(newTx.reference) ?? newTx;
-  // In Expo SQLite Repository:
-  // const savedTx = await txRepo.saveTransaction(newTx, { skipAutoCategorization });
-  const savedTx = newTx;
-
-  await captureTransactionSourceSms({
-    transactionReference: savedTx.reference,
-    body: messageBody,
-    senderAddress,
-    receivedAt: messageDate,
-    messageId: sourceMessageId,
+  const newTx = createTransaction({
+    business_id: activeBusiness.id,
+    branch_id: activeBranch.id,
+    account_id: resolvedOwner?.id ?? null,
+    bank_id: parsedBankId,
+    amount: details.amount ?? 0,
+    currency_code: "ETB",
+    reference: scopedReference,
+    creditor: details.creditor ?? null,
+    receiver: details.receiver ?? null,
+    type: details.type,
+    status: "CLEARED",
+    flow_type: "DIRECT_SALE",
+    current_balance: parseNullableBalance(details.currentBalance),
+    service_charge: details.serviceCharge ?? null,
+    vat: details.vat ?? null,
+    disaster_recovery: details.disasterRecovery ?? null,
+    total_amount: details.totalAmount ?? null,
+    transaction_link: details.transactionLink ?? null,
+    account_number: details.accountNumber ?? null,
+    owner_account_number: resolvedOwner?.account_number_masked ?? null,
+    owner_assignment_source: resolvedOwnership?.assignmentSource ?? null,
+    category_id: autoCategories.primaryCategoryId,
+    category_ids: autoCategories.categoryIds,
+    source_type: "sms",
+    source_message_id: smsSource.sourceMessageId ?? null,
+    source_fingerprint: sourceFingerprint,
+    source_subscription_id: sourceSubscriptionId,
+    captured_at: capturedAtIso,
+    sms_received_at: smsReceivedAtIso,
+    transaction_at: transactionAtIso,
+    transaction_time_inferred: transactionTimeInferred,
   });
 
-  // console.log(`debug: New transaction saved: ${savedTx.reference}`);
+  if (resolvedOwner != null && details.currentBalance != null) {
+    const parsedBal = parseNullableBalance(details.currentBalance);
+    if (parsedBal != null) {
+      updateAccountBalanceFromSms({
+        accountId: resolvedOwner.id,
+        balance: parsedBal,
+        balanceUpdatedAt: transactionAtIso,
+      });
+    }
+  }
+
+  // 8. Atomic MMKV v4 + Legend-State Batch Commit
+  batch(() => {
+    upsertTransaction(newTx);
+
+    if (newTx.reference) {
+      void captureTransactionSourceSms({
+        transactionReference: newTx.reference,
+        body: messageBody,
+        senderAddress,
+        receivedAt: messageDate,
+        messageId: sourceMessageId,
+      });
+    }
+  });
+
+  const savedTx =
+    (newTx.reference
+      ? getTransactionByReference(newTx.reference, activeBusiness.id)
+      : null) ?? newTx;
 
   if (isAtmWithdrawal(details, messageBody)) {
     try {
-      await createCashTransactionForAtmWithdrawal(savedTx, existingTx);
-    } catch (e) {
-      // console.log(`debug: Error creating cash transfer: ${e}`);
+      await createCashTransactionForAtmWithdrawal(savedTx, existingTx, ports);
+    } catch {
+      // Non-fatal ATM cash leg creation failure
     }
   }
 
   if (notifyUser) {
-    await showTransactionNotificationUnlessSelfTransfer(savedTx);
-  }
-
-  if (savedTx.type === "DEBIT") {
-    try {
-      // === TRANSLATED BUDGET ALERT SERVICE (COMMENTED OUT) ===
-      // In Dart: await BudgetAlertService().checkAndNotifyBudgetAlerts();
-    } catch (e) {
-      // console.log(`debug: Error checking budget alerts after SMS transaction: ${e}`);
-    }
-  }
-
-  try {
-    // === TRANSLATED WIDGET SERVICE (COMMENTED OUT) ===
-    // In Dart: await WidgetService.refreshWidget();
-  } catch (e) {
-    // console.log(`debug: Error refreshing widget after SMS transaction: ${e}`);
+    await showTransactionNotificationUnlessSelfTransfer(
+      savedTx,
+      ownershipBank,
+      ports,
+    );
   }
 
   return createParseResult({
@@ -2305,120 +2090,4 @@ export async function processMessageInternal(
   });
 }
 
-// ============================================================================
-// HELPER UTILITIES: Telebirr classifier, Greeting & Ownership resolvers
-// (Included directly here to respect the strict rule: "don't create non-existing files")
-// ============================================================================
 
-const _telebirrAtmAuthorizationRegex =
-  /\bATM\s+withdraw(?:al)?\s+secret\s+code\s+is\s+(\d{4,8})\b/i;
-
-const _telebirrAirtimeReceiptPatterns = [
-  /you\s+have\s+received\s+ETB\s+[\d,.]+\s+airtime\s+from\s+\S+[\s\S]*?transaction\s+number\s+is\s+([A-Z0-9@-]+)/i,
-  /[\d,.]+\s+ብር[\s\S]*?ተሞልቶሎታል[\s\S]*?ቁጥርዎ\s+([A-Z0-9@-]+)/i,
-];
-
-function isTelebirrAtmAuthorization(messageBody: string): boolean {
-  return _telebirrAtmAuthorizationRegex.test(messageBody);
-}
-
-function isTelebirrAirtimeReceipt(messageBody: string): boolean {
-  for (const pattern of _telebirrAirtimeReceiptPatterns) {
-    if (pattern.test(messageBody)) return true;
-  }
-  return false;
-}
-
-function scopeSmsReference(
-  bankId: number,
-  reference?: string | null,
-  transactionType?: string | null,
-): string {
-  const cleanRef = reference?.trim() ?? "";
-  if (cleanRef.length === 0) return "";
-  if (bankId === 6) {
-    // Telebirr references scope with transaction leg
-    const type = (transactionType ?? "").toUpperCase();
-    if (type === "DEBIT" && !cleanRef.endsWith("_dr")) {
-      return `${cleanRef}_dr`;
-    }
-    if (type === "CREDIT" && !cleanRef.endsWith("_cr")) {
-      return `${cleanRef}_cr`;
-    }
-  }
-  return cleanRef;
-}
-
-function accountHolderNameFromGreeting(
-  messageBody: string,
-  accounts: readonly Account[],
-): string | null {
-  const match = /^\s*(?:dear|hi|hello)\s+([^,;:\r\n]{1,100})/i.exec(
-    messageBody,
-  );
-  if (!match || !match[1]) return null;
-  const greeting = match[1].trim().toLowerCase();
-
-  for (const acc of accounts) {
-    // since we don't have account repository here, we just return the greeting
-    const name = acc.accountHolderName.trim().toLowerCase();
-    if (name.length > 0 && greeting.includes(name)) {
-      return acc.accountHolderName;
-    }
-  }
-  return null;
-}
-
-function resolveSmsOwnership({
-  bank: _bank,
-  accounts,
-  messageBody,
-  parsedAccountNumber,
-  sourceSubscriptionId,
-}: {
-  bank: Bank;
-  accounts: readonly Account[];
-  messageBody: string;
-  parsedAccountNumber?: string | null;
-  sourceSubscriptionId?: number | null;
-}): Account | null {
-  if (accounts.length === 0) return null;
-  if (accounts.length === 1) return accounts[0]!;
-
-  // 1. Check greeting match
-  const greetingOwner = accountHolderNameFromGreeting(messageBody, accounts);
-  if (greetingOwner != null) {
-    const match = accounts.find(
-      (a) => a.accountHolderName.toLowerCase() === greetingOwner.toLowerCase(),
-    );
-    if (match) return match;
-  }
-
-  // 2. Check SIM subscription ID match
-  if (sourceSubscriptionId != null) {
-    const subMatch = accounts.find(
-      (a) => a.smsSubscriptionId === sourceSubscriptionId,
-    );
-    if (subMatch) return subMatch;
-  }
-
-  // 3. Check parsed account number match
-  if (parsedAccountNumber != null && parsedAccountNumber.length > 0) {
-    const cleanParsed = parsedAccountNumber.replace(/[^0-9]/g, "");
-    const accMatch = accounts.find((a) => {
-      const cleanAcc = a.accountNumber.replace(/[^0-9]/g, "");
-      return (
-        cleanAcc === cleanParsed ||
-        cleanAcc.endsWith(cleanParsed) ||
-        cleanParsed.endsWith(cleanAcc)
-      );
-    });
-    if (accMatch) return accMatch;
-  }
-
-  // 4. Default account
-  const defaultAcc = accounts.find((a) => a.isDefault);
-  if (defaultAcc) return defaultAcc;
-
-  return accounts[0] ?? null;
-}

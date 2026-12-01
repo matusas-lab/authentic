@@ -198,6 +198,89 @@ function fnv1a64(value: string): string {
   return hash.toString(16).padStart(16, "0");
 }
 
+const TELEBIRR_BANK_ID = 6;
+const TELEBIRR_LEG_MARKER = "__totals_tb_leg_";
+const TELEBIRR_LEG_SUFFIX_RE = new RegExp(
+  `${TELEBIRR_LEG_MARKER}(?:debit|credit)$`,
+  "i",
+);
+
+/**
+ * Strips Totals' private Telebirr leg suffix for display/copy/receipt use.
+ */
+export function displaySmsReference({
+  bankId,
+  storedReference,
+}: {
+  bankId?: number | null;
+  storedReference?: string | null;
+}): string {
+  const value = storedReference?.trim() ?? "";
+  if (bankId !== TELEBIRR_BANK_ID) return value;
+  return value.replace(TELEBIRR_LEG_SUFFIX_RE, "");
+}
+
+/**
+ * Gives each side of a Telebirr transfer a stable row identity using
+ * `__totals_tb_leg_debit` / `__totals_tb_leg_credit` (matching `displayReference`).
+ */
+export function scopeSmsReference({
+  bankId,
+  reference,
+  transactionType,
+  hasIdentity = true,
+}: {
+  bankId: number;
+  reference?: string | null;
+  transactionType?: string | null;
+  hasIdentity?: boolean;
+}): string | null {
+  const bankReference = displaySmsReference({
+    bankId,
+    storedReference: reference,
+  });
+  if (!hasText(bankReference)) return null;
+  if (bankId !== TELEBIRR_BANK_ID || !hasIdentity) return bankReference;
+
+  const direction = transactionType?.trim().toLowerCase();
+  if (direction !== "debit" && direction !== "credit") return bankReference;
+  return `${bankReference}${TELEBIRR_LEG_MARKER}${direction}`;
+}
+
+/**
+ * Normalized bank reference for cross-source identity comparisons.
+ */
+export function canonicalSmsReference({
+  bankId,
+  storedReference,
+}: {
+  bankId?: number | null;
+  storedReference?: string | null;
+}): string {
+  return displaySmsReference({ bankId, storedReference })
+    .trim()
+    .replace(/[\s.,;:]+$/, "")
+    .replace(/\s+/g, "")
+    .toUpperCase();
+}
+
+export function logicalSmsLegKey({
+  bankId,
+  reference,
+  transactionType,
+}: {
+  bankId?: number | null;
+  reference?: string | null;
+  transactionType?: string | null;
+}): string {
+  const external = canonicalSmsReference({
+    bankId,
+    storedReference: reference,
+  });
+  const direction = transactionType?.trim().toUpperCase() ?? "";
+  return `${bankId ?? ""}|${external}|${direction}`;
+}
+
 /**
  * Checks whether a string contains meaningful text.
  *

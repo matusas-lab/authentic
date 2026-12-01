@@ -3617,6 +3617,28 @@
     {
       "bankId": 4,
       "senderId": "DashenBank",
+      "regex": "successfully\\s+transferred\\s+ETB\\s*(?<amount>[\\d,]+(?:\\.\\d+)?)\\s+from\\s+your\\s+account\\s+(?<account>[\\dXx*]+)\\s+to\\s+(?<receiver>.+?)\\s+on\\s+(?<date>\\d{4}-\\d{2}-\\d{2})(?:\\s+at\\s+(?<time>\\d{2}:\\d{2}:\\d{2}))?\\s+with\\s+transaction\\s+reference\\s+(?<reference>[A-Za-z0-9]+)[\\s\\S]*?service\\s+charge\\s+is\\s+ETB\\s*(?<serviceCharge>[\\d,.]+)[,\\s]+VAT\\s*(?:\\(\\d+%\\))?\\s*ETB\\s*(?<vat>[\\d,.]+)(?:[,\\s]+and\\s+DRRF\\s*(?:\\(\\d+%\\))?\\s*ETB\\s*(?<disasterRecovery>[\\d,.]+))?[\\s\\S]*?current\\s+balance\\s+is\\s+ETB\\s*(?<balance>[\\d,]+(?:\\.\\d+)?)",
+      "type": "DEBIT",
+      "description": "Dashen Successful Transfer to Telebirr with Fees and DRRF (Receipt URL)",
+      "refRequired": true,
+      "hasAccount": true,
+      "hasFees": true,
+      "mapping": {
+        "amount": 1,
+        "account": 2,
+        "receiver": 3,
+        "date": 4,
+        "time": 5,
+        "reference": 6,
+        "serviceCharge": 7,
+        "vat": 8,
+        "disasterRecovery": 9,
+        "balance": 10
+      }
+    },
+    {
+      "bankId": 4,
+      "senderId": "DashenBank",
       "regex": "account\\s+(?<account>[\\dXx*]+)[\\s\\S]*?(?:has\\s+been\\s+debited\\s+with|debited\\s+with)\\s*(?<amount>[\\d,]+(?:\\.\\d+)?)\\s*(?:ETB|Br\\.?|Birr)?[\\s\\S]*?on\\s+(?<receiver>Telebirr(?:\\s+account)?\\s*[\\+\\d]+|[^\\n\\r.]+?)[\\s\\S]*?on\\s+(?<date>\\d{4}-\\d{2}-\\d{2})(?:\\s+at\\s+(?<time>\\d{2}:\\d{2}:\\d{2}))?[\\s\\S]*?(?:service\\s+(?:fee|charge)\\s+of\\s*(?<serviceCharge>[\\d,.]+)\\s*(?:ETB|Br\\.?|Birr)?)[,\\s]*(?:VAT\\s+(?:of\\s*)?(?<vat>[\\d,.]+)\\s*(?:ETB|Br\\.?|Birr)?)[,\\s]*(?:and\\s+DRRF\\s+(?:fee\\s+of\\s*)?(?<disasterRecovery>[\\d,.]+)\\s*(?:ETB|Br\\.?|Birr)?)?[\\s\\S]*?Ref:\\s*(?<reference>[A-Za-z0-9]+)[\\s\\S]*?(?:remaining\\s+balance\\s+is|balance\\s+is)\\s*(?:ETB|Br\\.?|Birr)?\\s*(?<balance>[\\d,]+(?:\\.\\d+)?)",
       "type": "DEBIT",
       "description": "Dashen to Telebirr Transfer via DB SuperApp / USSD with Fees and DRRF",

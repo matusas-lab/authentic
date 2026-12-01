@@ -1,3 +1,11 @@
-export * from "./src";
-export { default } from "./src";
-
+export {
+  default,
+  getInboxSms,
+  scanInboxSmsInBatches,
+  normalizeSmsMessage,
+} from "./src/SmsReaderModule";
+export * from "./src/SmsReader.types";
+export {
+  buildGetInboxSmsArgs,
+  clampInboxLimit,
+} from "./src/SmsReaderQueryBuilder";

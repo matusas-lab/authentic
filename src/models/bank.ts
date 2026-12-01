@@ -1,165 +1,181 @@
-/**
- * Bank Domain Entity & Functional Utilities
- * Modern Functional TypeScript (No classes, Hermes engine friendly)
- */
+import { z } from "zod";
+import type {
+  Tables,
+  TablesInsert,
+  TablesUpdate,
+} from "../lib/supabase/database.types";
+import { nowIsoString } from "./_id";
 
-export interface Bank {
-  id: number;
-  name: string;
-  shortName: string;
-  codes: string[];
-  image: string;
-  maskPattern: number | null;
-  uniformMasking: boolean | null;
-  simBased: boolean | null;
-  colors: string[] | null;
-}
+export type Bank = Tables<"banks">;
+export type BankInsert = TablesInsert<"banks">;
+export type BankUpdate = TablesUpdate<"banks">;
+
+export const bankSchema = z.object({
+  id: z.number().int(),
+  code: z.string().min(1),
+  name: z.string().min(1),
+  short_name: z.string().min(1),
+  sender_ids: z.string(),
+  logo_url: z.string().nullable(),
+  mask_pattern: z.number().int().nullable(),
+  uniform_masking: z.boolean().nullable(),
+  sim_based: z.boolean().nullable(),
+  colors: z.string().nullable(),
+  is_active: z.boolean(),
+  created_at: z.string().min(1),
+  updated_at: z.string().min(1),
+});
 
 export interface CreateBankParams {
   id: number;
+  code: string;
   name: string;
-  shortName: string;
-  codes?: string[] | null;
-  image: string;
-  maskPattern?: number | null;
-  uniformMasking?: boolean | null;
-  simBased?: boolean | null;
-  colors?: readonly string[] | null;
+  short_name: string;
+  sender_ids?: string | readonly string[];
+  logo_url?: string | null;
+  mask_pattern?: number | null;
+  uniform_masking?: boolean | null;
+  sim_based?: boolean | null;
+  colors?: string | readonly string[] | null;
+  is_active?: boolean;
+  created_at?: string;
+  updated_at?: string;
 }
 
-// ============================================================================
-// Factory / Smart Constructor
-// ============================================================================
+function serializeStringList(
+  value: string | readonly string[] | null | undefined,
+): string | null {
+  if (value == null) return null;
+  if (typeof value === "string") return value;
+  return JSON.stringify(
+    value.map((item) => item.trim()).filter((item) => item.length > 0),
+  );
+}
 
-/**
- * Creates an immutable Bank entity.
- */
 export function createBank(params: CreateBankParams): Bank {
+  const now = nowIsoString();
   return {
     id: params.id,
+    code: params.code,
     name: params.name,
-    shortName: params.shortName,
-    codes: params.codes ? [...params.codes] : [],
-    image: params.image,
-    maskPattern: params.maskPattern ?? null,
-    uniformMasking: params.uniformMasking ?? null,
-    simBased: params.simBased ?? null,
-    colors:
-      params.colors && params.colors.length > 0 ? [...params.colors] : null,
+    short_name: params.short_name,
+    sender_ids: serializeStringList(params.sender_ids) ?? "[]",
+    logo_url: params.logo_url ?? null,
+    mask_pattern: params.mask_pattern ?? null,
+    uniform_masking: params.uniform_masking ?? null,
+    sim_based: params.sim_based ?? null,
+    colors: serializeStringList(params.colors),
+    is_active: params.is_active ?? true,
+    created_at: params.created_at ?? now,
+    updated_at: params.updated_at ?? now,
   };
 }
 
-// ============================================================================
-// Parsing & Serialization
-// ============================================================================
+function parseJsonOrCsvList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .map((item) => String(item).trim())
+          .filter((item) => item.length > 0);
+      }
+    } catch {
+      // Fallback to comma-separated parsing
+    }
+  }
+  return trimmed
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+export function parseBankSenderIds(bank: Pick<Bank, "sender_ids">): string[] {
+  return parseJsonOrCsvList(bank.sender_ids);
+}
+
+export function parseBankColors(bank: Pick<Bank, "colors">): string[] {
+  return parseJsonOrCsvList(bank.colors);
+}
 
 /**
- * Parses raw JSON or database records into a typed Bank record.
- * Replaces Dart's Bank.fromJson()
+ * Parses a canonical `Bank` from either `snake_case` Supabase rows or
+ * `camelCase` bundled `assets/banks.json` / remote bank config objects.
  */
-export function parseBank(json: Record<string, any>): Bank {
-  const toInt = (val: unknown): number => {
-    if (typeof val === "number") return Math.trunc(val);
+export function parseBankFromJson(json: Record<string, unknown>): Bank {
+  const toInt = (val: unknown, fallback = 0): number => {
+    if (typeof val === "number" && Number.isFinite(val)) return Math.trunc(val);
     if (typeof val === "string") {
-      const parsed = parseInt(val.trim(), 10);
-      return Number.isNaN(parsed) ? 0 : parsed;
+      const parsed = Number.parseInt(val.trim(), 10);
+      return Number.isNaN(parsed) ? fallback : parsed;
     }
-    return 0;
+    return fallback;
   };
-
   const toIntOrNull = (val: unknown): number | null => {
     if (val == null) return null;
-    if (typeof val === "number") return Math.trunc(val);
+    if (typeof val === "number" && Number.isFinite(val)) return Math.trunc(val);
     if (typeof val === "string") {
-      const parsed = parseInt(val.trim(), 10);
+      const parsed = Number.parseInt(val.trim(), 10);
       return Number.isNaN(parsed) ? null : parsed;
     }
     return null;
   };
-
   const toBoolOrNull = (val: unknown): boolean | null => {
     if (typeof val === "boolean") return val;
+    if (typeof val === "number") return val === 1;
     if (typeof val === "string") {
       const lower = val.trim().toLowerCase();
       if (lower === "true" || lower === "1") return true;
       if (lower === "false" || lower === "0") return false;
     }
-    if (typeof val === "number") return val === 1;
     return null;
   };
-
-  const toStringList = (val: unknown): string[] => {
-    if (!Array.isArray(val)) return [];
-    return val
-      .map((item) => String(item).trim())
-      .filter((item) => item.length > 0);
+  const toStringList = (val: unknown): string[] | string | undefined => {
+    if (typeof val === "string") return val;
+    if (Array.isArray(val)) {
+      return val.map((item) => String(item).trim()).filter(Boolean);
+    }
+    return undefined;
   };
 
-  const rawColors = toStringList(json.colors);
+  const id = toInt(json["id"]);
+  const name = json["name"] != null ? String(json["name"]).trim() : "";
+  const shortNameRaw = json["short_name"] ?? json["shortName"] ?? name;
+  const shortName = shortNameRaw != null ? String(shortNameRaw).trim() : "";
+  const codeRaw = json["code"] ?? shortName;
+  const code =
+    codeRaw != null && String(codeRaw).trim().length > 0
+      ? String(codeRaw).trim().toUpperCase().replace(/\s+/g, "_")
+      : `BANK_${id}`;
+
+  const senderIds = toStringList(json["sender_ids"] ?? json["codes"]) ?? [];
+  const colors = toStringList(json["colors"]) ?? null;
 
   return createBank({
-    id: toInt(json.id),
-    name: json.name != null ? String(json.name) : "",
-    shortName: json.shortName != null ? String(json.shortName) : "",
-    codes: toStringList(json.codes),
-    image: json.image != null ? String(json.image) : "",
-    maskPattern: toIntOrNull(json.maskPattern),
-    uniformMasking: toBoolOrNull(json.uniformMasking),
-    simBased: toBoolOrNull(json.simBased),
-    colors: rawColors.length > 0 ? rawColors : null,
+    id,
+    code,
+    name,
+    short_name: shortName,
+    sender_ids: senderIds,
+    logo_url:
+      (json["logo_url"] ?? json["image"]) != null
+        ? String(json["logo_url"] ?? json["image"])
+        : null,
+    mask_pattern: toIntOrNull(json["mask_pattern"] ?? json["maskPattern"]),
+    uniform_masking: toBoolOrNull(
+      json["uniform_masking"] ?? json["uniformMasking"],
+    ),
+    sim_based: toBoolOrNull(json["sim_based"] ?? json["simBased"]),
+    colors,
+    is_active: toBoolOrNull(json["is_active"]) ?? true,
+    ...(typeof json["created_at"] === "string"
+      ? { created_at: json["created_at"] }
+      : {}),
+    ...(typeof json["updated_at"] === "string"
+      ? { updated_at: json["updated_at"] }
+      : {}),
   });
 }
-
-/**
- * Serializes a Bank record into a JSON object for storage or transmission.
- * Replaces Dart's bank.toJson()
- */
-export function serializeBank(bank: Bank): Record<string, unknown> {
-  return {
-    id: bank.id,
-    name: bank.name,
-    shortName: bank.shortName,
-    codes: Array.from(bank.codes),
-    image: bank.image,
-    maskPattern: bank.maskPattern,
-    uniformMasking: bank.uniformMasking,
-    simBased: bank.simBased,
-    colors: bank.colors ? Array.from(bank.colors) : null,
-  };
-}
-
-// ============================================================================
-// Domain Utilities
-// ============================================================================
-
-/**
- * Checks if this bank matches an SMS sender address or USSD code (case-insensitive).
- */
-// export function matchesBankCode(bank: Bank, code: string): boolean {
-//   if (!code) return false;
-//   const normalized = code.trim().toLowerCase();
-//   return (
-//     bank.shortName.toLowerCase() === normalized ||
-//     bank.codes.some((c) => c.toLowerCase() === normalized)
-//   );
-// }
-
-// /**
-//  * Returns the primary brand color for the bank, with a fallback color.
-//  */
-// export function getPrimaryBankColor(
-//   bank: Bank,
-//   fallback: string = "#2563EB",
-// ): string {
-//   if (bank.colors && bank.colors.length > 0) {
-//     return bank.colors[0];
-//   }
-//   return fallback;
-// }
-
-// /**
-//  * Checks if the bank is a SIM-based mobile wallet (e.g. Telebirr, M-Pesa).
-//  */
-// export function isSimBasedBank(bank: Bank): boolean {
-//   return Boolean(bank.simBased);
-// }

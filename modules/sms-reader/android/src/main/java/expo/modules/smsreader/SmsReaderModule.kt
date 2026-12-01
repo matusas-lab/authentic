@@ -8,6 +8,39 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class SmsReaderModule : Module() {
+  companion object {
+    private const val MAX_CURSOR_WINDOW_LIMIT = 200
+    private val TRAILING_LIMIT_REGEX =
+      Regex("\\s+LIMIT\\s+\\d+\\s*$", RegexOption.IGNORE_CASE)
+  }
+
+  private fun normalizeTimestampMs(raw: Any?): Long {
+    var value = when (raw) {
+      is Number -> raw.toLong()
+      is String -> raw.toLongOrNull() ?: 0L
+      else -> 0L
+    }
+    if (value in 1_000_000_000L..9_999_999_999L) {
+      value *= 1000L
+    }
+    return value
+  }
+
+  private fun cursorLong(cursor: Cursor, columnName: String): Long? {
+    val idx = cursor.getColumnIndex(columnName)
+    return if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else null
+  }
+
+  private fun cursorInt(cursor: Cursor, columnName: String): Int? {
+    val idx = cursor.getColumnIndex(columnName)
+    return if (idx >= 0 && !cursor.isNull(idx)) cursor.getInt(idx) else null
+  }
+
+  private fun cursorString(cursor: Cursor, columnName: String): String? {
+    val idx = cursor.getColumnIndex(columnName)
+    return if (idx >= 0 && !cursor.isNull(idx)) cursor.getString(idx) else null
+  }
+
   override fun definition() = ModuleDefinition {
     Name("SmsReader")
 
@@ -24,9 +57,8 @@ class SmsReaderModule : Module() {
         else -> Telephony.Sms.Inbox.CONTENT_URI
       }
 
-      // 2. Resolve Projection (Columns to fetch)
-      val rawColumns = (options?.get("columns") as? List<*>)
-        ?: (options?.get("projection") as? List<*>)
+      // 2. Resolve Projection (normalized by SmsReaderQueryBuilder.ts)
+      val rawColumns = options?.get("columns") as? List<*>
       val projection: Array<String> = if (!rawColumns.isNullOrEmpty()) {
         rawColumns.mapNotNull { it?.toString() }.toTypedArray()
       } else {
@@ -35,39 +67,32 @@ class SmsReaderModule : Module() {
           Telephony.Sms.ADDRESS,
           Telephony.Sms.BODY,
           Telephony.Sms.DATE,
-          Telephony.Sms.SUBSCRIPTION_ID
+          Telephony.Sms.SUBSCRIPTION_ID,
+          Telephony.Sms.DATE_SENT,
+          Telephony.Sms.READ,
+          Telephony.Sms.TYPE
         )
       }
 
-      // 3. Resolve Selection (WHERE clause) & SelectionArgs
-      val selection: String? = (options?.get("selection") as? String)
-        ?: ((options?.get("filter") as? Map<*, *>)?.get("selection") as? String)
-
-      val rawSelectionArgs = (options?.get("selectionArgs") as? List<*>)
-        ?: (options?.get("selection_args") as? List<*>)
-        ?: ((options?.get("filter") as? Map<*, *>)?.get("selectionArgs") as? List<*>)
-        ?: ((options?.get("filter") as? Map<*, *>)?.get("selection_args") as? List<*>)
-
-      val selectionArgs: Array<String>? = rawSelectionArgs?.mapNotNull { it?.toString() }?.toTypedArray()
-
-      // 4. Resolve Sort Order and Limit (prevents 2MB CursorWindow crashes on 1GB/2GB low-end cashier devices)
-      val sortOrderArg = (options?.get("sortOrder") as? String)
-        ?: (options?.get("sort_order") as? String)
-      val limit = (options?.get("limit") as? Number)?.toInt()
-
-      val sortOrder: String = when {
-        sortOrderArg != null && limit != null && limit > 0 && !sortOrderArg.contains("LIMIT", ignoreCase = true) ->
-          "$sortOrderArg LIMIT $limit"
-        sortOrderArg != null ->
-          sortOrderArg
-        limit != null && limit > 0 ->
-          "${Telephony.Sms.DATE} DESC LIMIT $limit"
-        selection == null ->
-          // Safe ceiling if query is completely unbounded to avoid OOM on 10,000+ SMS inboxes
-          "${Telephony.Sms.DATE} DESC LIMIT 500"
-        else ->
-          "${Telephony.Sms.DATE} DESC"
+      // 3. Resolve Selection & SelectionArgs (normalized by SmsReaderQueryBuilder.ts)
+      val selection = (options?.get("selection") as? String)?.takeIf { it.isNotBlank() }
+      val rawSelectionArgs = options?.get("selectionArgs") as? List<*>
+      val selectionArgs: Array<String>? = if (!rawSelectionArgs.isNullOrEmpty()) {
+        rawSelectionArgs.mapNotNull { it?.toString() }.toTypedArray()
+      } else {
+        null
       }
+
+      // 4. Resolve Sort Order and hard-clamped CursorWindow limit (1..200)
+      val rawSortOrder = (options?.get("sortOrder") as? String)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.replace(TRAILING_LIMIT_REGEX, "")
+        ?: "${Telephony.Sms.DATE} DESC"
+
+      val rawLimit = (options?.get("limit") as? Number)?.toInt()
+      val clampedLimit = (rawLimit ?: MAX_CURSOR_WINDOW_LIMIT).coerceIn(1, MAX_CURSOR_WINDOW_LIMIT)
+      val sortOrder = "$rawSortOrder LIMIT $clampedLimit"
 
       // 5. Query ContentResolver with fallback for older Android versions & OEM customizations (Tecno, Infinix, Itel, MediaTek)
       var cursor: Cursor? = null
@@ -107,89 +132,49 @@ class SmsReaderModule : Module() {
 
       cursor?.use {
         while (it.moveToNext()) {
-          val messageMap = HashMap<String, Any?>()
-
-          // Read all columns present in the returned cursor
-          for (columnName in it.columnNames) {
-            val colIdx = it.getColumnIndex(columnName)
-            if (colIdx < 0 || it.isNull(colIdx)) {
-              messageMap[columnName] = null
-              continue
-            }
-
-            when (columnName.lowercase()) {
-              "_id", "thread_id", "date", "date_sent", "sub_id", "subscription_id", "sim_id", "sim_num" -> {
-                messageMap[columnName] = it.getLong(colIdx)
-              }
-              "read", "seen" -> {
-                messageMap[columnName] = it.getInt(colIdx) == 1
-              }
-              "type", "status", "error_code" -> {
-                messageMap[columnName] = it.getInt(colIdx)
-              }
-              else -> {
-                messageMap[columnName] = it.getString(colIdx)
-              }
-            }
-          }
-
-          // Resolve aliases
-          val idVal = messageMap["_id"] ?: messageMap["id"]
-          val addressVal = messageMap["address"] ?: messageMap["originating_address"]
-          val bodyVal = messageMap["body"] ?: messageMap["message_body"]
-          
-          // Dual-SIM support across standard Android and MediaTek / Spreadtrum OEM variants (Tecno/Infinix/Itel)
-          val subIdVal = messageMap["sub_id"]
-            ?: messageMap["subscription_id"]
-            ?: messageMap["sim_id"]
-            ?: messageMap["sim_num"]
-
-          // Normalize Timestamp (Handles devices storing Unix seconds instead of milliseconds)
-          var rawDate = (messageMap["date"] ?: messageMap["timestamp"])
-          var timestampMs = when (rawDate) {
-            is Number -> rawDate.toLong()
-            is String -> rawDate.toLongOrNull() ?: 0L
-            else -> 0L
-          }
-          if (timestampMs in 1..9999999999L) {
-            timestampMs *= 1000L
-          }
-
-          if (idVal != null) {
-            messageMap["id"] = idVal.toString()
-          }
-          if (addressVal != null) {
-            messageMap["address"] = addressVal
-            messageMap["originatingAddress"] = addressVal
-          }
-          if (bodyVal != null) {
-            messageMap["body"] = bodyVal
-          }
-          if (timestampMs > 0) {
-            messageMap["date"] = timestampMs
-            messageMap["timestamp"] = timestampMs
-          }
-          if (subIdVal != null) {
-            val subIdNum = (subIdVal as? Number)?.toInt() ?: subIdVal.toString().toIntOrNull()
-            messageMap["subscriptionId"] = subIdNum
-            messageMap["sub_id"] = subIdNum
-          }
-          if (messageMap.containsKey("thread_id")) {
-            messageMap["threadId"] = messageMap["thread_id"]?.toString()
-          }
-          if (messageMap.containsKey("date_sent")) {
-            messageMap["dateSent"] = messageMap["date_sent"]
-            messageMap["sentAt"] = messageMap["date_sent"]
-          }
-          if (messageMap.containsKey("service_center")) {
-            messageMap["serviceCenterAddress"] = messageMap["service_center"]
-          }
-
+          val bodyStr = cursorString(it, Telephony.Sms.BODY)
+            ?: cursorString(it, "message_body")
           // Skip rows without a body (e.g. carrier binary SMS or MMS stubs)
-          val bodyStr = bodyVal?.toString()
-          if (!bodyStr.isNullOrBlank()) {
-            messages.add(messageMap)
+          if (bodyStr.isNullOrBlank()) {
+            continue
           }
+
+          val idVal = cursorLong(it, Telephony.Sms._ID)
+            ?: cursorString(it, "id")
+          val addressVal = cursorString(it, Telephony.Sms.ADDRESS)
+            ?: cursorString(it, "originating_address")
+            ?: ""
+
+          // Dual-SIM support across standard Android and MediaTek / Spreadtrum OEM variants (Tecno/Infinix/Itel)
+          val subIdNum = cursorInt(it, "sub_id")
+            ?: cursorInt(it, "subscription_id")
+            ?: cursorInt(it, "sim_id")
+            ?: cursorInt(it, "sim_num")
+
+          val rawDate = cursorLong(it, Telephony.Sms.DATE)
+            ?: cursorLong(it, "timestamp")
+          val timestampMs = normalizeTimestampMs(rawDate)
+
+          val rawDateSent = cursorLong(it, Telephony.Sms.DATE_SENT)
+          val dateSentMs = normalizeTimestampMs(rawDateSent).let { ms -> if (ms > 0L) ms else null }
+
+          val readInt = cursorInt(it, Telephony.Sms.READ)
+          val readBool = readInt?.let { value -> value == 1 }
+
+          val typeInt = cursorInt(it, Telephony.Sms.TYPE)
+
+          messages.add(
+            hashMapOf<String, Any?>(
+              "id" to idVal?.toString(),
+              "originatingAddress" to addressVal,
+              "body" to bodyStr,
+              "timestamp" to timestampMs,
+              "subscriptionId" to subIdNum,
+              "dateSent" to dateSentMs,
+              "read" to readBool,
+              "type" to typeInt
+            )
+          )
         }
       }
 

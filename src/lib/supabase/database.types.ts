@@ -33,6 +33,7 @@ export type Database = {
           is_dormant: boolean
           pending_credit: number | null
           settled_balance: number | null
+          sms_subscription_id: number | null
           updated_at: string
         }
         Insert: {
@@ -53,6 +54,7 @@ export type Database = {
           is_dormant?: boolean
           pending_credit?: number | null
           settled_balance?: number | null
+          sms_subscription_id?: number | null
           updated_at?: string
         }
         Update: {
@@ -73,6 +75,7 @@ export type Database = {
           is_dormant?: boolean
           pending_credit?: number | null
           settled_balance?: number | null
+          sms_subscription_id?: number | null
           updated_at?: string
         }
         Relationships: [
@@ -95,6 +98,57 @@ export type Database = {
             columns: ["business_id"]
             isOneToOne: false
             referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      auto_category_rules: {
+        Row: {
+          business_id: string
+          category_id: string
+          counterparty: string
+          created_at: string
+          flow: string
+          id: string
+          is_primary: boolean
+          normalized_counterparty: string
+          updated_at: string
+        }
+        Insert: {
+          business_id: string
+          category_id: string
+          counterparty: string
+          created_at?: string
+          flow: string
+          id?: string
+          is_primary?: boolean
+          normalized_counterparty: string
+          updated_at?: string
+        }
+        Update: {
+          business_id?: string
+          category_id?: string
+          counterparty?: string
+          created_at?: string
+          flow?: string
+          id?: string
+          is_primary?: boolean
+          normalized_counterparty?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "auto_category_rules_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "auto_category_rules_category_id_fkey"
+            columns: ["category_id"]
+            isOneToOne: false
+            referencedRelation: "categories"
             referencedColumns: ["id"]
           },
         ]
@@ -310,11 +364,13 @@ export type Database = {
         Row: {
           archived_at: string | null
           business_type: string | null
+          code: string
           created_at: string
           created_by: string | null
           currency_code: string
           id: string
           name: string
+          normalized_code: string | null
           status: string
           timezone: string
           tracking_started_at: string
@@ -323,11 +379,13 @@ export type Database = {
         Insert: {
           archived_at?: string | null
           business_type?: string | null
+          code?: string
           created_at?: string
           created_by?: string | null
           currency_code?: string
           id?: string
           name: string
+          normalized_code?: string | null
           status?: string
           timezone?: string
           tracking_started_at?: string
@@ -336,11 +394,13 @@ export type Database = {
         Update: {
           archived_at?: string | null
           business_type?: string | null
+          code?: string
           created_at?: string
           created_by?: string | null
           currency_code?: string
           id?: string
           name?: string
+          normalized_code?: string | null
           status?: string
           timezone?: string
           tracking_started_at?: string
@@ -356,6 +416,7 @@ export type Database = {
           color_key: string | null
           created_at: string
           description: string | null
+          essential: boolean
           flow: string
           icon_key: string | null
           id: string
@@ -364,6 +425,7 @@ export type Database = {
           is_cogs: boolean
           is_tax_deductible: boolean
           name: string
+          recurring: boolean
           uncategorized: boolean
           updated_at: string
         }
@@ -374,6 +436,7 @@ export type Database = {
           color_key?: string | null
           created_at?: string
           description?: string | null
+          essential?: boolean
           flow: string
           icon_key?: string | null
           id?: string
@@ -382,6 +445,7 @@ export type Database = {
           is_cogs?: boolean
           is_tax_deductible?: boolean
           name: string
+          recurring?: boolean
           uncategorized?: boolean
           updated_at?: string
         }
@@ -392,6 +456,7 @@ export type Database = {
           color_key?: string | null
           created_at?: string
           description?: string | null
+          essential?: boolean
           flow?: string
           icon_key?: string | null
           id?: string
@@ -400,6 +465,7 @@ export type Database = {
           is_cogs?: boolean
           is_tax_deductible?: boolean
           name?: string
+          recurring?: boolean
           uncategorized?: boolean
           updated_at?: string
         }
@@ -667,6 +733,196 @@ export type Database = {
           },
         ]
       }
+      loan_debt_entries: {
+        Row: {
+          branch_id: string | null
+          business_id: string
+          created_at: string
+          customer_name: string
+          direction: string
+          id: string
+          principal_amount: number | null
+          resolved_at: string | null
+          return_date: string | null
+          source: string
+          status: string
+          transaction_id: string | null
+          transaction_reference: string
+          updated_at: string
+        }
+        Insert: {
+          branch_id?: string | null
+          business_id: string
+          created_at?: string
+          customer_name: string
+          direction: string
+          id?: string
+          principal_amount?: number | null
+          resolved_at?: string | null
+          return_date?: string | null
+          source?: string
+          status?: string
+          transaction_id?: string | null
+          transaction_reference: string
+          updated_at?: string
+        }
+        Update: {
+          branch_id?: string | null
+          business_id?: string
+          created_at?: string
+          customer_name?: string
+          direction?: string
+          id?: string
+          principal_amount?: number | null
+          resolved_at?: string | null
+          return_date?: string | null
+          source?: string
+          status?: string
+          transaction_id?: string | null
+          transaction_reference?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "loan_debt_entries_branch_id_fkey"
+            columns: ["branch_id"]
+            isOneToOne: false
+            referencedRelation: "branches"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "loan_debt_entries_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "loan_debt_entries_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      loan_debt_repayments: {
+        Row: {
+          applied_amount: number
+          business_id: string
+          created_at: string
+          id: string
+          loan_debt_entry_id: string
+          loan_debt_transaction_reference: string
+          repayment_transaction_id: string | null
+          repayment_transaction_reference: string
+          updated_at: string
+        }
+        Insert: {
+          applied_amount: number
+          business_id: string
+          created_at?: string
+          id?: string
+          loan_debt_entry_id: string
+          loan_debt_transaction_reference: string
+          repayment_transaction_id?: string | null
+          repayment_transaction_reference: string
+          updated_at?: string
+        }
+        Update: {
+          applied_amount?: number
+          business_id?: string
+          created_at?: string
+          id?: string
+          loan_debt_entry_id?: string
+          loan_debt_transaction_reference?: string
+          repayment_transaction_id?: string | null
+          repayment_transaction_reference?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "loan_debt_repayments_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "loan_debt_repayments_loan_debt_entry_id_fkey"
+            columns: ["loan_debt_entry_id"]
+            isOneToOne: false
+            referencedRelation: "loan_debt_entries"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "loan_debt_repayments_repayment_transaction_id_fkey"
+            columns: ["repayment_transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      sms_patterns: {
+        Row: {
+          bank_id: number
+          created_at: string
+          description: string
+          has_account: boolean | null
+          has_fees: boolean | null
+          id: string
+          is_active: boolean
+          mapping: Json | null
+          ref_required: boolean | null
+          regex: string
+          sender_id: string
+          type: string
+          updated_at: string
+          version: number
+        }
+        Insert: {
+          bank_id: number
+          created_at?: string
+          description?: string
+          has_account?: boolean | null
+          has_fees?: boolean | null
+          id?: string
+          is_active?: boolean
+          mapping?: Json | null
+          ref_required?: boolean | null
+          regex: string
+          sender_id: string
+          type: string
+          updated_at?: string
+          version?: number
+        }
+        Update: {
+          bank_id?: number
+          created_at?: string
+          description?: string
+          has_account?: boolean | null
+          has_fees?: boolean | null
+          id?: string
+          is_active?: boolean
+          mapping?: Json | null
+          ref_required?: boolean | null
+          regex?: string
+          sender_id?: string
+          type?: string
+          updated_at?: string
+          version?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sms_patterns_bank_id_fkey"
+            columns: ["bank_id"]
+            isOneToOne: false
+            referencedRelation: "banks"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       transactions: {
         Row: {
           account_id: string | null
@@ -682,8 +938,11 @@ export type Database = {
           creditor: string | null
           currency_code: string
           current_balance: number | null
+          day: number | null
           disaster_recovery: number | null
+          flow_type: string
           id: string
+          month: number | null
           note: string | null
           owner_account_number: string | null
           owner_assignment_source: string | null
@@ -695,6 +954,7 @@ export type Database = {
           source_device_id: string | null
           source_fingerprint: string
           source_message_id: string | null
+          source_subscription_id: number | null
           source_type: string | null
           status: string | null
           total_amount: number | null
@@ -704,6 +964,8 @@ export type Database = {
           type: string | null
           updated_at: string
           vat: number | null
+          week: number | null
+          year: number | null
         }
         Insert: {
           account_id?: string | null
@@ -719,8 +981,11 @@ export type Database = {
           creditor?: string | null
           currency_code?: string
           current_balance?: number | null
+          day?: number | null
           disaster_recovery?: number | null
+          flow_type?: string
           id?: string
+          month?: number | null
           note?: string | null
           owner_account_number?: string | null
           owner_assignment_source?: string | null
@@ -732,6 +997,7 @@ export type Database = {
           source_device_id?: string | null
           source_fingerprint: string
           source_message_id?: string | null
+          source_subscription_id?: number | null
           source_type?: string | null
           status?: string | null
           total_amount?: number | null
@@ -741,6 +1007,8 @@ export type Database = {
           type?: string | null
           updated_at?: string
           vat?: number | null
+          week?: number | null
+          year?: number | null
         }
         Update: {
           account_id?: string | null
@@ -756,8 +1024,11 @@ export type Database = {
           creditor?: string | null
           currency_code?: string
           current_balance?: number | null
+          day?: number | null
           disaster_recovery?: number | null
+          flow_type?: string
           id?: string
+          month?: number | null
           note?: string | null
           owner_account_number?: string | null
           owner_assignment_source?: string | null
@@ -769,6 +1040,7 @@ export type Database = {
           source_device_id?: string | null
           source_fingerprint?: string
           source_message_id?: string | null
+          source_subscription_id?: number | null
           source_type?: string | null
           status?: string | null
           total_amount?: number | null
@@ -778,6 +1050,8 @@ export type Database = {
           type?: string | null
           updated_at?: string
           vat?: number | null
+          week?: number | null
+          year?: number | null
         }
         Relationships: [
           {

@@ -7,7 +7,48 @@
  * Source: app/lib/models/transaction_source_sms.dart
  */
 
-// ─── 1. Domain Model ─────────────────────────────────────────────────────────
+import { z } from "zod";
+
+/**
+ * Local-only snake_case domain model for `transaction_source_sms` (ADR 0002 / 0003).
+ */
+export interface TransactionSourceSmsRecord {
+  readonly transaction_reference: string;
+  readonly body: string;
+  readonly sender_address: string | null;
+  readonly received_at: string | null;
+  readonly message_id: string | null;
+}
+
+export const transactionSourceSmsRecordSchema = z.object({
+  transaction_reference: z.string().min(1),
+  body: z.string(),
+  sender_address: z.string().nullable(),
+  received_at: z.string().nullable(),
+  message_id: z.string().nullable(),
+});
+
+export interface CreateTransactionSourceSmsRecordParams {
+  transaction_reference: string;
+  body: string;
+  sender_address?: string | null;
+  received_at?: string | null;
+  message_id?: string | null;
+}
+
+export function createTransactionSourceSmsRecord(
+  params: CreateTransactionSourceSmsRecordParams,
+): TransactionSourceSmsRecord {
+  return {
+    transaction_reference: params.transaction_reference.trim(),
+    body: params.body,
+    sender_address: params.sender_address?.trim() || null,
+    received_at: params.received_at?.trim() || null,
+    message_id: params.message_id?.trim() || null,
+  };
+}
+
+// ─── 1. Legacy Compatibility Model (for transaction_source_sms.test.ts & #3) ─
 
 /**
  * Domain entity representing an SMS message that sourced a transaction.

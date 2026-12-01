@@ -1,13 +1,39 @@
-// modules/sms-reader/src/SmsReader.types.ts
+/**
+ * modules/sms-reader/src/SmsReader.types.ts
+ *
+ * 1:1 Totals Parity Translation of Telephony constants.dart & filter.dart
+ * Location: app/lib/sms_handler/constants.dart & filter.dart
+ */
 
 /**
- * Standard Android Telephony SMS content provider column names,
- * matching Dart telephony's SmsColumn definitions.
+ * Standard Android Telephony SMS content provider column projections,
+ * matching Totals _SmsProjections definitions.
+ */
+export const SmsProjections = {
+  ID: "_id",
+  ORIGINATING_ADDRESS: "originating_address",
+  ADDRESS: "address",
+  MESSAGE_BODY: "message_body",
+  BODY: "body",
+  DATE: "date",
+  TIMESTAMP: "timestamp",
+  DATE_SENT: "date_sent",
+  READ: "read",
+  SEEN: "seen",
+  STATUS: "status",
+  SUBJECT: "subject",
+  SUBSCRIPTION_ID: "sub_id",
+  THREAD_ID: "thread_id",
+  TYPE: "type",
+  SERVICE_CENTER_ADDRESS: "service_center",
+} as const;
+
+/**
+ * Standard Android Telephony SMS columns matching Totals SmsColumn.
  */
 export const SmsColumn = {
   ID: "_id",
   ADDRESS: "address",
-  SERVICE_CENTER_ADDRESS: "service_center",
   BODY: "body",
   DATE: "date",
   DATE_SENT: "date_sent",
@@ -18,6 +44,7 @@ export const SmsColumn = {
   SUBSCRIPTION_ID: "sub_id",
   THREAD_ID: "thread_id",
   TYPE: "type",
+  SERVICE_CENTER_ADDRESS: "service_center",
 } as const;
 
 export type SmsColumnType = (typeof SmsColumn)[keyof typeof SmsColumn];
@@ -29,16 +56,27 @@ export const DEFAULT_SMS_COLUMNS: SmsColumnType[] = [
   SmsColumn.DATE,
 ];
 
-export enum Sort {
-  ASC = "ASC",
-  DESC = "DESC",
-}
+export const MAX_CURSOR_WINDOW_LIMIT = 200;
+export const DEFAULT_INBOX_BATCH_SIZE = 50;
+
+export const Sort = {
+  ASC: "ASC",
+  DESC: "DESC",
+} as const;
+
+export type SortDirection = (typeof Sort)[keyof typeof Sort];
 
 export class OrderBy {
+  readonly column: SmsColumnType | string;
+  readonly sort: SortDirection;
+
   constructor(
-    public readonly column: SmsColumnType | string,
-    public readonly sort: Sort = Sort.DESC
-  ) {}
+    column: SmsColumnType | string,
+    sort: SortDirection = Sort.DESC,
+  ) {
+    this.column = column;
+    this.sort = sort;
+  }
 
   get value(): string {
     return `${this.column} ${this.sort}`;
@@ -46,7 +84,8 @@ export class OrderBy {
 }
 
 /**
- * Fluent builder for SMS queries, mirroring Dart telephony's SmsFilter.
+ * Filter to be applied to an SMS query operation, matching SQL WHERE clauses.
+ * 1:1 translation of Totals' SmsFilter.
  *
  * Example:
  * ```ts
@@ -55,10 +94,13 @@ export class OrderBy {
  * ```
  */
 export class SmsFilter {
-  constructor(
-    public readonly selection: string,
-    public readonly selectionArgs: string[]
-  ) {}
+  readonly selection: string;
+  readonly selectionArgs: string[];
+
+  constructor(selection: string, selectionArgs: string[]) {
+    this.selection = selection;
+    this.selectionArgs = selectionArgs;
+  }
 
   static where(column: SmsColumnType | string): SmsFilterStatement {
     return new SmsFilterStatement(column);
@@ -68,7 +110,7 @@ export class SmsFilter {
     return new SmsFilterStatement(
       column,
       `${this.selection} AND`,
-      [...this.selectionArgs]
+      [...this.selectionArgs],
     );
   }
 
@@ -76,17 +118,25 @@ export class SmsFilter {
     return new SmsFilterStatement(
       column,
       `${this.selection} OR`,
-      [...this.selectionArgs]
+      [...this.selectionArgs],
     );
   }
 }
 
 export class SmsFilterStatement {
+  private readonly column: string;
+  private readonly previousFilter: string;
+  private readonly previousFilterArgs: string[];
+
   constructor(
-    private readonly column: string,
-    private readonly previousFilter: string = "",
-    private readonly previousFilterArgs: string[] = []
-  ) {}
+    column: string,
+    previousFilter: string = "",
+    previousFilterArgs: string[] = [],
+  ) {
+    this.column = column;
+    this.previousFilter = previousFilter;
+    this.previousFilterArgs = previousFilterArgs;
+  }
 
   private createFilter(value: string | number, operator: string): SmsFilter {
     const clause = this.previousFilter
@@ -147,60 +197,56 @@ export class SmsFilterStatement {
 }
 
 /**
- * Parsed SMS message representation returned by getInboxSms().
+ * Canonical SMS message aligned with `expo-sms-listener` (`originatingAddress`, `body`, `timestamp`).
  */
 export interface SmsMessage {
-  id?: string | number | null;
-  _id?: string | number | null;
-  address?: string | null;
-  originatingAddress?: string | null;
-  body?: string | null;
-  date?: number | null;
-  timestamp?: number | null;
-  dateSent?: number | null;
-  sentAt?: number | null;
-  read?: boolean | null;
-  seen?: boolean | null;
-  status?: number | null;
-  subject?: string | null;
+  id?: string | null;
+  originatingAddress: string;
+  body: string;
+  timestamp: number;
   subscriptionId?: number | null;
-  sub_id?: number | null;
-  threadId?: string | number | null;
+  dateSent?: number | null;
+  read?: boolean | null;
   type?: number | null;
-  serviceCenterAddress?: string | null;
-  [key: string]: any;
 }
 
 /**
- * Options for querying the SMS inbox, identical to Dart telephony's getInboxSms parameter list.
+ * Canonical arguments passed to Android native getInboxSms query.
  */
-export interface GetInboxSmsOptions {
-  /**
-   * Columns to retrieve. Defaults to [ID, ADDRESS, BODY, DATE].
-   */
-  columns?: (SmsColumnType | string)[];
-
-  /**
-   * Filter condition (WHERE clause) built with SmsFilter or as raw SQL object.
-   */
-  filter?: SmsFilter | { selection: string; selectionArgs: (string | number)[] };
-
-  /**
-   * Sorting order, e.g. [new OrderBy(SmsColumn.DATE, Sort.DESC)].
-   */
-  sortOrder?: (OrderBy | string)[] | string;
-
-  /**
-   * Maximum number of messages to return.
-   */
-  limit?: number;
-
-  /**
-   * Target SMS content box. Defaults to "inbox".
-   */
+export interface NativeInboxSmsArgs {
+  columns: string[];
+  selection?: string;
+  selectionArgs?: string[];
+  sortOrder: string;
+  limit: number;
   box?: "inbox" | "sent" | "draft" | "all";
 }
 
-// Legacy aliases for backward compatibility with existing codebase
-export type HistoricalSmsMessage = SmsMessage;
-export type InboxSmsMessages = SmsMessage;
+/**
+ * Options accepted by getInboxSms, providing 1:1 parity with Totals' getInboxSms.
+ */
+export interface GetInboxSmsOptions {
+  columns?: (SmsColumnType | string)[];
+  filter?: SmsFilter | { selection: string; selectionArgs: (string | number)[] };
+  sortOrder?: (OrderBy | string)[] | string;
+  limit?: number;
+  box?: "inbox" | "sent" | "draft" | "all";
+
+  // Query filtering parameters matching Totals query arguments
+  sinceTimestamp?: number;
+  beforeTimestamp?: number;
+  addresses?: string[];
+  subscriptionId?: number;
+}
+
+/**
+ * Options accepted by `scanInboxSmsInBatches`.
+ */
+export interface ScanInboxSmsInBatchesOptions extends GetInboxSmsOptions {
+  batchSize?: number;
+  reader?: (options: GetInboxSmsOptions) => Promise<SmsMessage[]>;
+  onBatch?: (
+    batch: SmsMessage[],
+    batchIndex: number,
+  ) => Promise<boolean | void> | boolean | void;
+}

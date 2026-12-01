@@ -1,21 +1,14 @@
 /**
  * Bank Sender Matcher Utilities
- * 
- 
+ * 1:1 Functional TypeScript parity with `app/lib/utils/bank_sender_matcher.dart`.
  */
 
-import { Bank } from "../models/bank";
+import { type Bank, parseBankSenderIds } from "../models/bank";
 
-// ============================================================================
-// Method 1: normalizeBankSenderToken (lines 3–5)
-// ============================================================================
 export function normalizeBankSenderToken(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-// ============================================================================
-// Internal Match Scoring Data & Helper (functional replacement of lines 57–84)
-// ============================================================================
 interface BankSenderMatch {
   readonly bank: Bank;
   readonly codeLength: number;
@@ -42,11 +35,8 @@ function isMatchBetterThan(
   return false;
 }
 
-// ============================================================================
-// Method 2: findBestBankForSenderAddress (lines 7–33)
-// ============================================================================
 export function findBestBankForSenderAddress(
-  originatingAddress: string,
+  originatingAddress: string | null | undefined,
   banks: Iterable<Bank>,
 ): Bank | null {
   const normalizedAddress =
@@ -55,9 +45,9 @@ export function findBestBankForSenderAddress(
       : normalizeBankSenderToken(originatingAddress);
   if (normalizedAddress.length === 0) return null;
 
-  let bestMatch: BankSenderMatch = "" as any;
+  let bestMatch: BankSenderMatch | null = null;
   for (const bank of banks) {
-    for (const code of bank.codes) {
+    for (const code of parseBankSenderIds(bank)) {
       const normalizedCode = normalizeBankSenderToken(code);
       if (normalizedCode.length === 0) continue;
 
@@ -65,7 +55,7 @@ export function findBestBankForSenderAddress(
       if (matchIndex < 0) continue;
 
       const match: BankSenderMatch = {
-        bank: bank,
+        bank,
         codeLength: normalizedCode.length,
         isExact: normalizedAddress === normalizedCode,
         startsAtBeginning: matchIndex === 0,
@@ -78,15 +68,12 @@ export function findBestBankForSenderAddress(
     }
   }
 
-  return bestMatch?.bank;
+  return bestMatch?.bank ?? null;
 }
 
-// ============================================================================
-// Method 3: senderAddressMatchesBank (lines 35–55)
-// ============================================================================
 export function senderAddressMatchesBank(
   bank: Bank,
-  originatingAddress: string,
+  originatingAddress: string | null | undefined,
   { allBanks }: { allBanks?: Iterable<Bank> } = {},
 ): boolean {
   if (allBanks != null) {
@@ -103,7 +90,7 @@ export function senderAddressMatchesBank(
       : normalizeBankSenderToken(originatingAddress);
   if (normalizedAddress.length === 0) return false;
 
-  for (const code of bank.codes) {
+  for (const code of parseBankSenderIds(bank)) {
     const normalizedCode = normalizeBankSenderToken(code);
     if (normalizedCode.length === 0) continue;
     if (normalizedAddress.includes(normalizedCode)) return true;
