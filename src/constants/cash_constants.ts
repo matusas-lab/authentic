@@ -1,6 +1,5 @@
 /**
  * Cash Account Domain Constants & Reference Builders
- * Functional TypeScript (No classes, Hermes friendly)
  */
 
 export const CASH_CONSTANTS = {

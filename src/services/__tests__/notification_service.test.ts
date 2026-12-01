@@ -75,7 +75,7 @@ describe("Local Notifications & Self-Transfer Suppression", () => {
     expect(channel).toBeDefined();
     expect(channel?.importance).toBe(Notifications.AndroidImportance.MAX);
     expect(channel?.vibrationPattern).toEqual([0, 250, 250, 250]);
-    expect(channel?.sound).toBe("default");
+    expect(channel?.sound).toBeUndefined();
 
     expect(mockNotifications.__mockNotificationState.scheduled).toHaveLength(1);
     const req = mockNotifications.__mockNotificationState.scheduled[0]!;

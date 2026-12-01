@@ -151,7 +151,6 @@ export async function ensureNotificationServiceInitialized(): Promise<void> {
         description: "Notifications when a new transaction is detected",
         importance: Notifications.AndroidImportance.MAX,
         vibrationPattern: [...TRANSACTION_VIBRATION_PATTERN],
-        sound: "default",
         enableVibrate: true,
       },
     );

@@ -15,6 +15,7 @@ import {
 import { accountProvider$ } from "../../providers/account_provider";
 import { autoCategoryRuleProvider$ } from "../../providers/auto_category_rule_provider";
 import { businessProvider$ } from "../../providers/business_provider";
+import { failedParseProvider$ } from "../../providers/failed_parse_provider";
 import { transactionProvider$ } from "../../providers/transaction_provider";
 import {
   clearAccounts,
@@ -23,6 +24,7 @@ import {
 } from "../../repositories/account_repository";
 import { upsertAutoCategoryRule } from "../../repositories/auto_category_rule_repository";
 import { initializeDefaultBusinessContext } from "../../repositories/business_repository";
+import { clearFailedParses } from "../../repositories/failed_parse_repository";
 import {
   ObservablePersistMMKVv4,
   configureMmkvFactory,
@@ -139,6 +141,7 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     });
     clearAccounts();
     clearTransactions();
+    clearFailedParses();
     autoCategoryRuleProvider$.byId.set({});
     clearTransactionSourceSms();
     initializeDefaultBusinessContext();
@@ -881,5 +884,39 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     handle.stop();
     expect(removed.sms).toBe(true);
     expect(removed.appState).toBe(true);
+  });
+
+  it("persists unparseable financial Bank SMS to failedParseProvider$ when recordFailure is enabled", async () => {
+    registerDefaultTestAccounts();
+    const unparseableCbeBody =
+      "Dear Matusala, your account 1***4623 was credited with ETB 999.00 via new format.";
+    const receivedAt = new Date("2026-04-02T09:15:00.000Z");
+
+    const retryResult = await processMessageInternal(unparseableCbeBody, "CBE", {
+      messageDate: receivedAt,
+      recordFailure: false,
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+    });
+    expect(retryResult.status).toBe(ParseStatus.noPattern);
+    expect(Object.keys(failedParseProvider$.byId.peek())).toHaveLength(0);
+
+    const liveResult = await processMessageInternal(unparseableCbeBody, "CBE", {
+      messageDate: receivedAt,
+      recordFailure: true,
+      allowRemoteBankFetch: false,
+      allowRemotePatternFetch: false,
+    });
+    expect(liveResult.status).toBe(ParseStatus.noPattern);
+
+    const stored = Object.values(failedParseProvider$.byId.peek());
+    expect(stored).toHaveLength(1);
+    expect(stored[0].client_id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    );
+    expect(stored[0].sender).toBe("CBE");
+    expect(stored[0].body).toBe(unparseableCbeBody);
+    expect(stored[0].reason).toBe("No matching pattern found");
+    expect(stored[0].received_at).toBe(receivedAt.toISOString());
   });
 });

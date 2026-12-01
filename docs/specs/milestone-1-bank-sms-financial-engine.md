@@ -89,7 +89,6 @@ Authentic delivers an offline-first, high-performance financial transaction engi
 34. As a cashier, I want the application to function 100% offline without internet or Supabase connection, so that daily store sales continue uninterrupted during telecommunications outages.
 
 ---
-
 ## Implementation Decisions
 
 ### 1. Module and Directory Architecture (1:1 Totals Parity)

@@ -9,7 +9,7 @@ Authentic is an Expo SDK 57 / React Native mobile app porting the Totals Flutter
 - **Implementing or changing SMS listeners (`expo-sms-listener`):** Read [docs/expo-sms-listener.md](file:///d:/_Web_Dev/side-projects/authentic/docs/expo-sms-listener.md) (or `node_modules/expo-sms-listener/src/`) first.
 - **Querying the SMS inbox or modifying `modules/sms-reader`:** Read [docs/sms-reader.md](file:///d:/_Web_Dev/side-projects/authentic/docs/sms-reader.md) and [modules/sms-reader/index.ts](file:///d:/_Web_Dev/side-projects/authentic/modules/sms-reader/index.ts) first; use `getInboxSms` via static ES imports.
 - **Working on Legend-State v2 or MMKV v4 persistence:** Read [.agents/skills/legend-state/SKILL.md](file:///d:/_Web_Dev/side-projects/authentic/.agents/skills/legend-state/SKILL.md) and [ADR 0003](file:///d:/_Web_Dev/side-projects/authentic/docs/adr/0003-legend-state-v2-mmkv4-sync-and-bootstrap.md).
-- **Building screens, sheets, or cards:** Read [docs/design-reference/README.md](file:///d:/_Web_Dev/side-projects/authentic/docs/design-reference/README.md) and matching screenshots in `docs/design-reference/screenshots/`.
+- **Working on Tamagui or any UI-related tasks (screens, sheets, cards, forms, theming):** Read [.agents/skills/tamagui/SKILL.md](file:///d:/_Web_Dev/side-projects/authentic/.agents/skills/tamagui/SKILL.md) (and its local `references/llms.txt`), plus [docs/design-reference/README.md](file:///d:/_Web_Dev/side-projects/authentic/docs/design-reference/README.md) and matching screenshots in `docs/design-reference/screenshots/`.
 
 ## Expo CNG & Dependencies
 

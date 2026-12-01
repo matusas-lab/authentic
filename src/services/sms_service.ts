@@ -54,6 +54,7 @@ import {
   getActiveBusiness,
   initializeDefaultBusinessContext,
 } from "../repositories/business_repository";
+import { addFailedParse } from "../repositories/failed_parse_repository";
 import { getMmkvStorage } from "../repositories/mmkv_persistence";
 import {
   getAllTransactions,
@@ -842,7 +843,8 @@ export async function recordFailedParse({
     received_at: (timestamp ?? new Date()).toISOString(),
   });
 
-  await ports?.notifier?.onFailedParse?.(failedRecord);
+  const storedRecord = addFailedParse(failedRecord);
+  await ports?.notifier?.onFailedParse?.(storedRecord);
 }
 
 export function looksLikeTransactionMessage(messageBody: string): boolean {

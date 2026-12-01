@@ -70,6 +70,30 @@ export function deleteTransaction(id: string): void {
   transactionProvider$.byId[id].delete();
 }
 
+export function deleteTransactionsByReferences(
+  references: Iterable<string>,
+  businessId?: string,
+): number {
+  const targets = new Set<string>();
+  for (const ref of references) {
+    const trimmed = ref.trim();
+    if (trimmed) targets.add(trimmed);
+  }
+  if (targets.size === 0) return 0;
+
+  let deleted = 0;
+  batch(() => {
+    for (const tx of Object.values(transactionProvider$.byId.peek())) {
+      if (businessId && tx.business_id !== businessId) continue;
+      if (tx.reference && targets.has(tx.reference.trim())) {
+        transactionProvider$.byId[tx.id].delete();
+        deleted += 1;
+      }
+    }
+  });
+  return deleted;
+}
+
 export function clearTransactions(): void {
   transactionProvider$.byId.set({});
 }
