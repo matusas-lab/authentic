@@ -186,6 +186,13 @@ export async function savePatterns(patterns: SmsPattern[]): Promise<void> {
 export async function getPatterns(
   allowRemoteFetch = true,
 ): Promise<SmsPattern[]> {
+  if (__DEV__) {
+    const assetPatterns = await _loadAssetPatterns();
+    if (assetPatterns.length > 0) {
+      return assetPatterns;
+    }
+  }
+
   const cachedJson = getStorage().getString(MMKV_PATTERNS_KEY);
   if (cachedJson) {
     try {

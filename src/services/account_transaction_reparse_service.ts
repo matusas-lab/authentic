@@ -36,9 +36,11 @@ import {
 } from "../repositories/account_repository";
 import { getActiveBusiness } from "../repositories/business_repository";
 import {
+  deleteFailedParse,
   deleteFailedParsesByIds,
   getAllFailedParses,
 } from "../repositories/failed_parse_repository";
+import type { FailedParseEntry } from "../providers/failed_parse_provider";
 import {
   deleteTransactionsByReferences,
   getAllTransactions,
@@ -50,6 +52,11 @@ import {
   registeredAccountNumbersMatch,
   resolveSmsOwnershipWithSource,
 } from "../utils/account_identity";
+import {
+  type AccountReparseFormValues,
+  OTHER_TRANSACTIONS_KEY,
+  resolveReparseStartDate,
+} from "../models/account_reparse_form";
 import { findBestBankForSenderAddress } from "../utils/bank_sender_matcher";
 import { extractTransactionDetails } from "../utils/pattern_parser";
 import {
@@ -71,6 +78,7 @@ import {
   bankById,
   createCashTransactionForAtmWithdrawal,
   isAtmWithdrawal,
+  looksLikeTransactionMessage,
   retryFailedParse,
   sanitizeAmount,
 } from "./sms_service";
@@ -620,7 +628,14 @@ async function scanBankMessagesOnce(params: {
       params.relevantPatterns,
       { banks: params.banks },
     );
-    if (!details) continue;
+    if (!details) {
+      if (__DEV__ && looksLikeTransactionMessage(body)) {
+        console.log(
+          `debug: ReparseFailedParse sender=${address} bankId=${params.bank.id} reason="No matching pattern found" body=${JSON.stringify(body)}`,
+        );
+      }
+      continue;
+    }
 
     const parsedBankId =
       typeof details.bankId === "number" ? details.bankId : params.bank.id;
@@ -648,6 +663,11 @@ async function scanBankMessagesOnce(params: {
 
     const ownerAccountNumber = ownership?.account.account_number_masked ?? null;
     const parsedBalance = parseNumericBalance(details.currentBalance);
+    if (__DEV__) {
+      console.log(
+        `debug: ReparseResult bankId=${parsedBankId} ref=${scopedRef} type=${details.type ?? "?"} amount=${details.amount ?? "null"} balance=${parsedBalance ?? "null"} parsed_account=${details.accountNumber ?? "none"} matched_owner=${ownerAccountNumber ?? "unmatched"}`,
+      );
+    }
     const tx = createTransaction({
       business_id: params.businessId,
       account_id: ownership?.account.id ?? null,
@@ -980,6 +1000,45 @@ function reconcileChronologicalAccountBalances(params: {
   return updatedCount;
 }
 
+export interface RetrySingleFailedParseResult {
+  resolved: boolean;
+  status: (typeof ParseStatus)[keyof typeof ParseStatus];
+  reason: string | null;
+  transaction: Transaction | null;
+}
+
+export async function retrySingleFailedParse(
+  entry: FailedParseEntry,
+  options?: {
+    skipAutoCategorization?: boolean;
+    ports?: SmsIngestionPorts;
+  },
+): Promise<RetrySingleFailedParseResult> {
+  const parsedDate = Date.parse(entry.received_at);
+  const messageDate = Number.isFinite(parsedDate) ? new Date(parsedDate) : null;
+
+  const result = await retryFailedParse(entry.body, entry.sender, {
+    messageDate,
+    skipAutoCategorization: options?.skipAutoCategorization ?? false,
+    ports: options?.ports,
+  });
+
+  const resolved =
+    result.status === ParseStatus.success ||
+    result.status === ParseStatus.duplicate;
+
+  if (resolved) {
+    deleteFailedParse(entry.client_id);
+  }
+
+  return {
+    resolved,
+    status: result.status,
+    reason: result.reason ?? null,
+    transaction: result.transaction ?? null,
+  };
+}
+
 export async function reparseFailedParses(options?: {
   bankId?: number;
   businessId?: string;
@@ -1302,6 +1361,120 @@ export async function reparseAccountTransactions(
       ...obsoleteTransactions,
     ],
   });
+}
+
+export interface ResolvedReparseTarget {
+  readonly accountNumber: string;
+  readonly unmatchedOnly: boolean;
+  readonly label: string;
+}
+
+export function resolveAccountReparseTargets(
+  selectedAccountKeys: readonly string[],
+  accounts: readonly Account[],
+): ResolvedReparseTarget[] {
+  const accountById = new Map(accounts.map((acc) => [acc.id, acc] as const));
+  const targets: ResolvedReparseTarget[] = [];
+
+  for (const key of selectedAccountKeys) {
+    if (key === OTHER_TRANSACTIONS_KEY) {
+      const fallback = accounts[0];
+      targets.push({
+        accountNumber:
+          fallback?.account_match_key || fallback?.account_number_masked || "",
+        unmatchedOnly: true,
+        label: "Other transactions",
+      });
+    } else {
+      const acc = accountById.get(key);
+      if (acc) {
+        targets.push({
+          accountNumber: acc.account_number_masked || acc.account_match_key,
+          unmatchedOnly: false,
+          label: acc.account_holder_name,
+        });
+      }
+    }
+  }
+
+  return targets;
+}
+
+export interface AccountReparseSelectionExecutionResult {
+  readonly bankId: number;
+  readonly selectionLabel: string;
+  readonly selectionCount: number;
+  readonly completedAt: string;
+  readonly result: AccountTransactionReparseResult;
+}
+
+export async function executeAccountReparseSelection(params: {
+  bankId: number;
+  accounts: readonly Account[];
+  values: AccountReparseFormValues;
+  ports?: ReparseAccountTransactionsParams["ports"];
+  onProgress?: (stage: string, progress: number) => void;
+}): Promise<AccountReparseSelectionExecutionResult | null> {
+  const targets = resolveAccountReparseTargets(
+    params.values.selectedAccountKeys,
+    params.accounts,
+  );
+  if (targets.length === 0) return null;
+
+  const startDate = resolveReparseStartDate(
+    params.values.startDatePreset,
+    params.values.customStartDate,
+  );
+
+  const aggregated = createEmptyReparseResult();
+
+  for (const target of targets) {
+    const res = await reparseAccountTransactions({
+      bankId: params.bankId,
+      accountNumber: target.accountNumber,
+      unmatchedOnly: target.unmatchedOnly,
+      startDate,
+      refreshExistingTransactions: params.values.refreshExistingTransactions,
+      importMissedTransactions: params.values.importMissedTransactions,
+      applyAutoCategorization: params.values.applyAutoCategorization,
+      ports: params.ports?.inboxReader
+        ? { inboxReader: params.ports.inboxReader }
+        : undefined,
+      onProgress: params.onProgress,
+    });
+    aggregated.unsupported ||= res.unsupported;
+    aggregated.permissionDenied ||= res.permissionDenied;
+    if (res.errorMessage && !aggregated.errorMessage) {
+      aggregated.errorMessage = res.errorMessage;
+    }
+    aggregated.scannedMessages += res.scannedMessages;
+    aggregated.parsedMessages += res.parsedMessages;
+    aggregated.matchedTransactions += res.matchedTransactions;
+    aggregated.updatedTransactions += res.updatedTransactions;
+    aggregated.importedTransactions += res.importedTransactions;
+    aggregated.categorizedTransactions += res.categorizedTransactions;
+    aggregated.addedReceiptLinks += res.addedReceiptLinks;
+    aggregated.removedDuplicateTransactions += res.removedDuplicateTransactions;
+    aggregated.repairedLegacyDirections += res.repairedLegacyDirections;
+    aggregated.resolvedFailedParses += res.resolvedFailedParses;
+    aggregated.importedTransactionDetails.push(
+      ...res.importedTransactionDetails,
+    );
+    aggregated.removedDuplicateTransactionDetails.push(
+      ...res.removedDuplicateTransactionDetails,
+    );
+  }
+
+  return {
+    bankId: params.bankId,
+    selectionLabel: targets.map((t) => t.label).join(", "),
+    selectionCount: targets.length,
+    completedAt: new Date().toLocaleTimeString("en-US", {
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+    result: aggregated,
+  };
 }
 
 export { sanitizeAmount };

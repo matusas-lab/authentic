@@ -10,7 +10,6 @@ import {
   addSmsListener,
   checkSmsPermissionAsync,
   requestSmsPermissionAsync,
-  startSmsListenerServiceAsync,
   type SmsBackgroundTaskData,
   type SmsMessage as ExpoSmsListenerMessage,
 } from "expo-sms-listener";
@@ -26,6 +25,7 @@ import {
   scanInboxSmsInBatches,
 } from "../../modules/sms-reader";
 import { CASH_CONSTANTS, buildAtmReference } from "../constants/cash_constants";
+import { logTransactionProviderDiagnostics } from "../utils/transaction_diagnostics";
 import type { Account } from "../models/account";
 import { flowForTransactionType } from "../models/auto_category_rule";
 import type { Bank } from "../models/bank";
@@ -88,6 +88,8 @@ import { hasExactAmountAndBalanceDuplicate } from "../utils/transaction_duplicat
 import { getBanks } from "./bank_config_service";
 import {
   dismissTransactionNotification,
+  ensureNotificationServiceInitialized,
+  requestPermissionsIfNeeded,
   showTransactionNotification,
 } from "./notification_service";
 import {
@@ -104,6 +106,7 @@ export interface SmsListenerPort {
   requestPermission?: () => Promise<{ granted: boolean }>;
   checkPermission?: () => Promise<{ granted: boolean }>;
   startService?: () => Promise<void>;
+  stopService?: () => Promise<void>;
   addListener?: (
     callback: (message: ExpoSmsListenerMessage) => void,
   ) => { remove: () => void };
@@ -426,8 +429,8 @@ export async function startSmsIngestion(options?: {
     ports?.smsListener?.checkPermission ?? checkSmsPermissionAsync;
   const requestPerm =
     ports?.smsListener?.requestPermission ?? requestSmsPermissionAsync;
-  const startService =
-    ports?.smsListener?.startService ?? startSmsListenerServiceAsync;
+  const startService = ports?.smsListener?.startService;
+  const stopService = ports?.smsListener?.stopService;
 
   let isGranted = false;
   try {
@@ -449,9 +452,24 @@ export async function startSmsIngestion(options?: {
   }
 
   try {
-    await startService();
+    await ensureNotificationServiceInitialized();
+    if (options?.requestPermission !== false) {
+      await requestPermissionsIfNeeded();
+    }
   } catch {
-    // Non-fatal in headless/test contexts where foreground service is absent
+    // Non-fatal if notification initialization/permission fails in headless/test context
+  }
+
+  // Intentionally do not start expo-sms-listener's SmsListenerForegroundService by default:
+  // on Android 15+ (targetSdk 36) its dataSync + START_STICKY service hits ForegroundServiceDidNotStopInTimeException
+  // and keeps/restarts a background ReactContext that crashes expo-dev-launcher on launch.
+  // Foreground addSmsListener + ExpoSmsListenerBackground (HeadlessJS) + app-state catch-up cover all states.
+  if (startService) {
+    try {
+      await startService();
+    } catch {
+      // Non-fatal in headless/test contexts where foreground service is absent
+    }
   }
 
   const stopListener = registerIncomingSmsListener({
@@ -477,6 +495,9 @@ export async function startSmsIngestion(options?: {
     stop: () => {
       stopListener();
       stopAppState();
+      if (stopService) {
+        void stopService().catch(() => {});
+      }
     },
   };
 }
@@ -520,6 +541,7 @@ export async function handleForegroundMessage(
       const callback =
         options?.onTransactionSaved ?? _onTransactionSavedCallback;
       callback?.(tx);
+      logTransactionProviderDiagnostics();
     }
     return tx;
   } catch {
@@ -657,7 +679,12 @@ export async function syncBankSmsRange({
       ...(ports?.inboxReader ? { reader: ports.inboxReader } : {}),
     });
 
-    return await processInboxMessages(messages, ports ? { ports } : undefined);
+    const syncResult = await processInboxMessages(
+      messages,
+      ports ? { ports } : undefined,
+    );
+    logTransactionProviderDiagnostics();
+    return syncResult;
   } catch {
     return createTodaySmsSyncResult({ errors: 1 });
   }
@@ -844,6 +871,11 @@ export async function recordFailedParse({
   });
 
   const storedRecord = addFailedParse(failedRecord);
+  if (__DEV__) {
+    console.log(
+      `debug: FailedParse sender=${address} bankId=${bankId ?? "unknown"} reason=${JSON.stringify(reason)} received_at=${storedRecord.received_at} body=${JSON.stringify(body)}`,
+    );
+  }
   await ports?.notifier?.onFailedParse?.(storedRecord);
 }
 

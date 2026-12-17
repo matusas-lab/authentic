@@ -14,9 +14,11 @@ export const TRANSACTION_NOTIFICATION_CHANNEL_ID = "transactions";
 export const TRANSACTION_VIBRATION_PATTERN = [0, 250, 250, 250] as const;
 
 let _initialized = false;
+let _permissionRequestInProgress = false;
 
 export function resetNotificationServiceForTests(): void {
   _initialized = false;
+  _permissionRequestInProgress = false;
 }
 
 export function getTransactionNotificationIdentifier(
@@ -161,16 +163,50 @@ export async function ensureNotificationServiceInitialized(): Promise<void> {
   _initialized = true;
 }
 
-export async function requestTransactionNotificationPermissions(): Promise<boolean> {
+export async function arePermissionsGranted(): Promise<boolean> {
   try {
     const existing = await Notifications.getPermissionsAsync();
-    if (existing.granted) return true;
-    const requested = await Notifications.requestPermissionsAsync();
-    return Boolean(requested.granted);
-  } catch {
+    return Boolean(existing.granted);
+  } catch (error) {
+    if (__DEV__) {
+      console.warn(
+        "debug: Failed to check notification permission status:",
+        error,
+      );
+    }
     return false;
   }
 }
+
+/**
+ * Prompts for local notification permissions once if not already granted,
+ * mirroring Totals' `NotificationService.requestPermissionsIfNeeded()`.
+ */
+export async function requestPermissionsIfNeeded(): Promise<boolean> {
+  if (_permissionRequestInProgress) {
+    return arePermissionsGranted();
+  }
+
+  _permissionRequestInProgress = true;
+  try {
+    await ensureNotificationServiceInitialized();
+    if (await arePermissionsGranted()) {
+      return true;
+    }
+    const requested = await Notifications.requestPermissionsAsync();
+    return Boolean(requested.granted);
+  } catch (error) {
+    if (__DEV__) {
+      console.warn("debug: Notification permission request failed:", error);
+    }
+    return false;
+  } finally {
+    _permissionRequestInProgress = false;
+  }
+}
+
+export const requestTransactionNotificationPermissions =
+  requestPermissionsIfNeeded;
 
 export async function showTransactionNotification({
   transaction,
@@ -204,7 +240,10 @@ export async function showTransactionNotification({
         channelId: TRANSACTION_NOTIFICATION_CHANNEL_ID,
       },
     });
-  } catch {
+  } catch (error) {
+    if (__DEV__) {
+      console.warn("debug: Failed to show transaction notification:", error);
+    }
     return null;
   }
 }
@@ -221,5 +260,44 @@ export async function dismissTransactionNotification(
     await Notifications.dismissNotificationAsync(identifier);
   } catch {
     // Ignore dismissal errors when notification is already gone
+  }
+}
+
+export type SummaryNotificationKind = "daily" | "weekly" | "monthly";
+
+export async function sendTestSummaryNotification(
+  kind: SummaryNotificationKind,
+): Promise<string | null> {
+  const copy =
+    kind === "daily"
+      ? {
+          title: "Daily Spending Summary",
+          body: "Sample daily summary: review today's income and expenses.",
+        }
+      : kind === "weekly"
+        ? {
+            title: "Weekly Spending Summary",
+            body: "Sample weekly summary: review last week's cashflow.",
+          }
+        : {
+            title: "Monthly Spending Summary",
+            body: "Sample monthly summary: review last month's totals.",
+          };
+
+  try {
+    await ensureNotificationServiceInitialized();
+    return await Notifications.scheduleNotificationAsync({
+      content: {
+        title: copy.title,
+        body: copy.body,
+        sound: "default",
+        data: { summaryKind: kind, isTest: true },
+      },
+      trigger: {
+        channelId: TRANSACTION_NOTIFICATION_CHANNEL_ID,
+      },
+    });
+  } catch {
+    return null;
   }
 }
