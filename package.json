@@ -3,7 +3,9 @@
   "main": "index.ts",
   "version": "1.0.0",
   "dependencies": {
+    "@expo-google-fonts/inter": "^0.4.3",
     "@expo/ui": "~57.0.26",
+    "@hookform/resolvers": "^7.0.10",
     "@legendapp/state": "^2.1.15",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@supabase/supabase-js": "^2.118.0",
@@ -11,6 +13,7 @@
     "@testing-library/react-native": "^14.1.0",
     "expo": "~57.0.31",
     "expo-constants": "~57.0.22",
+    "expo-dev-client": "~57.0.22",
     "expo-device": "~57.0.2",
     "expo-font": "~57.0.4",
     "expo-glass-effect": "~57.0.4",
@@ -24,9 +27,11 @@
     "expo-symbols": "~57.0.3",
     "expo-system-ui": "~57.0.4",
     "expo-web-browser": "~57.0.3",
+    "kenat": "^4.0.3",
     "pnpm": "^12.16.1",
     "react": "19.2.3",
     "react-dom": "19.2.3",
+    "react-hook-form": "^7.92.0",
     "react-native": "0.86.3",
     "react-native-gesture-handler": "~2.32.0",
     "react-native-mmkv": "^4.3.2",
@@ -39,6 +44,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@tamagui/metro-plugin": "^3.3.3",
     "@types/jest": "29.5.14",
     "@types/react": "~19.2.2",
     "eslint": "^9.0.0",
@@ -60,19 +66,6 @@
     "check": "npm run lint && npm run typecheck && npm run check:guards && npm test",
     "test": "jest",
     "test:watch": "jest --watchAll"
-  },
-  "jest": {
-    "preset": "jest-expo",
-    "moduleNameMapper": {
-      "^@/assets/(.*)$": "<rootDir>/assets/$1",
-      "^@/(.*)$": "<rootDir>/src/$1",
-      "^react-native-mmkv$": "<rootDir>/src/repositories/__mocks__/react-native-mmkv.ts",
-      "^expo-sms-listener$": "<rootDir>/src/services/__mocks__/expo-sms-listener.ts",
-      "^expo-notifications$": "<rootDir>/src/services/__mocks__/expo-notifications.ts"
-    },
-    "transformIgnorePatterns": [
-      "node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|@expo-google-fonts/.*|react-navigation|@react-navigation/.*|@sentry/react-native|native-base|react-native-svg)"
-    ]
   },
   "private": true
 }

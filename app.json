@@ -8,7 +8,11 @@
     "scheme": "authlegend",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/expo.icon",
+      "bundleIdentifier": "com.matusalab.authentic",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -18,7 +22,8 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.matusalab.authlegend"
+      "package": "com.matusalab.authlegend",
+      "permissions": ["android.permission.POST_NOTIFICATIONS"]
     },
     "web": {
       "output": "static",
@@ -34,11 +39,23 @@
           "imageWidth": 76
         }
       ],
+      [
+        "expo-notifications",
+        {
+          "defaultChannel": "transactions"
+        }
+      ],
       "expo-sms-listener"
     ],
     "experiments": {
       "typedRoutes": true,
-      "reactCompiler": true
+      "reactCompiler": false
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "cf30fd84-c00f-4391-b335-ada3241b7834"
+      }
     }
   }
 }

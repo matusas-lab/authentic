@@ -58,6 +58,97 @@ for (const rel of requiredPaths) {
   }
 }
 
+// 4. Totals parity: No inline financial .reduce() aggregations in UI screens/components
+function walkTsFiles(dir) {
+  const results = [];
+  if (!fs.existsSync(dir)) return results;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "__tests__") continue;
+      results.push(...walkTsFiles(fullPath));
+    } else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) {
+      results.push(fullPath);
+    }
+  }
+  return results;
+}
+
+const uiDirs = [
+  path.join(root, "src", "app"),
+  path.join(root, "src", "components"),
+];
+const inlineAggregationRe = /\b(?:accounts|transactions|bankSummaries)\s*\.reduce\s*\(/;
+const hardcodedColorPropRe =
+  /(?:color|bg|backgroundColor|borderColor|tintColor|stroke|fill)\s*=\s*["'`](?:#[0-9a-fA-F]{3,8}|rgba?\s*\()/;
+const MAX_ROUTE_LINES = 150;
+
+for (const dir of uiDirs) {
+  for (const filePath of walkTsFiles(dir)) {
+    const content = fs.readFileSync(filePath, "utf8");
+    const relPath = path.relative(root, filePath).replace(/\\/g, "/");
+    if (inlineAggregationRe.test(content)) {
+      errors.push(
+        `Inline financial aggregation in \`${relPath}\`: move balance/total calculations into shared \`computed()\` selectors in \`src/providers/\` (CODING_STANDARDS.md).`,
+      );
+    }
+    if (hardcodedColorPropRe.test(content)) {
+      errors.push(
+        `Hardcoded color in \`${relPath}\`: use semantic Tamagui theme keys or \`useTheme()\` instead of hex/rgba literals.`,
+      );
+    }
+    if (
+      relPath.startsWith("src/app/") &&
+      relPath.endsWith(".tsx") &&
+      !relPath.endsWith("/_layout.tsx") &&
+      !relPath.endsWith("/+html.tsx")
+    ) {
+      const lineCount = content.split(/\r?\n/).length;
+      if (lineCount > MAX_ROUTE_LINES) {
+        errors.push(
+          `Route file \`${relPath}\` is ${lineCount} lines (max ${MAX_ROUTE_LINES}): extract screen logic/UI into \`src/components/\` (CODING_STANDARDS.md §5).`,
+        );
+      }
+    }
+  }
+}
+
+// 5. Validate assets/sms_patterns.json structure and regex compilation
+const patternsPath = path.join(root, "assets", "sms_patterns.json");
+if (fs.existsSync(patternsPath)) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(patternsPath, "utf8"));
+    if (!Array.isArray(parsed.patterns)) {
+      errors.push("`assets/sms_patterns.json` must contain a `patterns` array.");
+    } else {
+      parsed.patterns.forEach((entry, idx) => {
+        if (
+          typeof entry.bankId !== "number" ||
+          typeof entry.senderId !== "string" ||
+          typeof entry.regex !== "string" ||
+          typeof entry.type !== "string"
+        ) {
+          errors.push(
+            `Pattern #${idx} in \`assets/sms_patterns.json\` is missing required fields (\`bankId\`, \`senderId\`, \`regex\`, \`type\`).`,
+          );
+          return;
+        }
+        try {
+          new RegExp(entry.regex, "i");
+        } catch (err) {
+          errors.push(
+            `Invalid regex at pattern #${idx} (${entry.senderId}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      });
+    }
+  } catch (err) {
+    errors.push(
+      `Failed to parse \`assets/sms_patterns.json\`: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
 if (errors.length > 0) {
   console.error("Architecture guard checks failed:");
   for (const err of errors) {

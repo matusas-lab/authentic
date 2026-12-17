@@ -22,12 +22,13 @@ Because `llms.txt` is large, **locate before reading**:
 
 ## 2. Authentic Project Setup & Rules
 
-1. **Config & Provider:**
-   - Theme config is defined in [tamagui.config.ts](../../../tamagui.config.ts) using `defaultConfig` from `@tamagui/config/v6`.
-   - `TamaguiProvider` is mounted at the root in [src/app/_layout.tsx](../../../src/app/_layout.tsx). Avoid nesting redundant `TamaguiProvider` instances in child screens unless intentionally overriding the theme for an isolated subtree (prefer `<Theme name="...">`).
-2. **Design Reference & Dark Theme Tokens:**
-   - Always check [docs/design-reference/README.md](../../../docs/design-reference/README.md) and the matching screenshots in `docs/design-reference/screenshots/` before building screens, sheets, or cards.
-   - Follow Authentic's dark-theme tokens (`#111315` background, `#191C20` card surface, `#1B1E22` sheet/modal surface, `#2A2E35` hairline border, `#F1F3F5` primary text, `#8E95A0` secondary text, `#22C55E` income/credit, `#EF4444` expense/debit).
+1. **Config & Provider (`https://tamagui.dev/docs/core/configuration`):**
+   - Theme config is defined in [tamagui.config.ts](../../../tamagui.config.ts) using `createTamagui` extending `defaultConfig` from `@tamagui/config/v6` with explicit `themes.dark` and `themes.light` semantic overrides (`background`, `surface`, `sheetSurface`, `borderColor`, `color`, `textSecondary`, `textMuted`, `ctaLight`, `ctaLightText`, `income`, `expense`, `activeToggle`, `iconBadgeBg`).
+   - `TamaguiProvider` and the root `<Theme name={themeName}>` are mounted **once** at the root in [src/app/_layout.tsx](../../../src/app/_layout.tsx) driven by `themeMode$` + `useColorScheme()`. Do **not** wrap child screens in redundant `<Theme>` components unless intentionally overriding a localized subtree.
+2. **Official Tamagui Theming Over Hardcoded Hexes:**
+   - **Never** pass hardcoded dark hexes (or static hexes) to Tamagui component props (`bg`, `color`, `borderColor`, etc.) when building or updating components. In Tamagui v3 + `@tamagui/config/v6`, both semantic theme keys (`bg="background"`, `bg="surface"`, `bg="sheetSurface"`, `borderColor="borderColor"`, `color="color"`, `color="textSecondary"`, `bg="ctaLight"`, `color="ctaLightText"`, `color="income"`, `color="expense"`, `bg="iconBadgeBg"`) and config tokens (`fontFamily="body"` / `"heading"`, `fontSize="1"`..`"10"`, `p="4"`, `gap="3"`, `rounded="4"` / `"pill"`) use **bare names without `$`**. Consume these config tokens so user font/display-size/theme preferences scale and theme the entire UI consistently.
+   - For non-Tamagui React Native components/props (`SafeAreaView` `style.backgroundColor`, `SymbolView` `tintColor`, `ActivityIndicator` `color`), call `const theme = useTheme()` from `tamagui` and read `theme.<token>.val` (e.g., `theme.background.val`, `theme.color.val`, `theme.textSecondary.val`).
+   - Always check [docs/design-reference/README.md](../../../docs/design-reference/README.md) and the matching screenshots in `docs/design-reference/screenshots/` for layout, hierarchy, and visual parity.
 3. **Primitives & Layout:**
    - Prefer Tamagui primitives (`YStack`, `XStack`, `ZStack`, `View`, `Text`, `Paragraph`, `Card`, `Sheet`, `Button`, `Input`, `Switch`, `Checkbox`, `Separator`, `ScrollView`) over raw React Native `StyleSheet` boilerplate.
    - Use `styled()` with `variants` (`as const`) for reusable design-system components.

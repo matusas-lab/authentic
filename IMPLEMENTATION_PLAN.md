@@ -185,11 +185,11 @@ Preserve Totals table names when the business meaning matches, using `snake_case
   - Populated Dashboard: `TOTAL BALANCE` card (privacy eye toggle, Today / This Week breakdown), quick actions (`Expense` / `Income` for Cash Wallet `bank_id = 100`), `Today` transactions list + catch-up refresh, and `Income vs Expense` (`7D` / `30D`) chart.
 - **Money > Accounts & Detail Flows:**
   - `Accounts` 2-column grid (configured bank cards + `DetectedBanksWidget` auto-discovered banks with `+ Tap to add`).
-  - `AddAccountSheet` (Tamagui `Sheet` + RHF + Zod validation, prefilled bank & holder name, `is_default`, dual-SIM selection, `Sync SMS History` switch).
+  - `AddAccountSheet` (Tamagui `Sheet` + RHF + Zod validation, prefilled bank & holder name, `Sync SMS History` switch; `is_default` and dual-SIM slot selection UI deferred post-MVP).
   - `BankDetailView` (bank balance summary, Cash Wallet quick actions `Expense` / `Income` / `Clear Wallet` / `Set Amount`, `AccountsSummaryList` with live reparse progress, `Other transactions`).
   - `AccountDetailPage` (search by counterparty/reference, `All | Credits | Debits`, date range & category filters, multi-select delete, `CategorizeTransactionSheet`, `AccountActionsSheet`).
   - `AccountReparseSheet` & `AccountReparseResultPage` (`Imported` vs `Removed duplicates` audit inspector).
-- **Money > Activity:** Searchable/paginated ledger + `FilterTransactionsSheet` + `TransactionDetailsSheet` (including `View Original SMS` from local `transaction_source_sms`).
+- **Money > Activity:** Searchable/paginated ledger + summary metrics bar + `FilterTransactionsSheet` + `TransactionDetailsSheet` (including `View Original SMS` from local `transaction_source_sms`; `Financial Health` score card deferred post-MVP).
 - **Business Settings (`You`):** Preferences (Theme, Calendar `GC`/`EC`, Categories, Notifications, Failed Parsings inspector).
 
 ---
