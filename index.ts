@@ -6,7 +6,7 @@ import { bootstrapCoreStorage } from "./src/bootstrap/app_bootstrap";
 import { initializeDefaultBusinessContext } from "./src/repositories/business_repository";
 import { onBackgroundMessage } from "./src/services/sms_service";
 
-// Handles SMS when the app is FULLY CLOSED (deep sleep / killed by OS)
+// headless SMS when the app is FULLY CLOSED (deep sleep / killed by OS)
 AppRegistry.registerHeadlessTask(
   "ExpoSmsListenerBackground",
   () => async (data: SmsBackgroundTaskData) => {
