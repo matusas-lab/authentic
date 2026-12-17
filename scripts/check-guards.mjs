@@ -118,10 +118,11 @@ const patternsPath = path.join(root, "assets", "sms_patterns.json");
 if (fs.existsSync(patternsPath)) {
   try {
     const parsed = JSON.parse(fs.readFileSync(patternsPath, "utf8"));
-    if (!Array.isArray(parsed.patterns)) {
-      errors.push("`assets/sms_patterns.json` must contain a `patterns` array.");
+    const patterns = Array.isArray(parsed) ? parsed : parsed.patterns;
+    if (!Array.isArray(patterns)) {
+      errors.push("`assets/sms_patterns.json` must be an array or contain a `patterns` array.");
     } else {
-      parsed.patterns.forEach((entry, idx) => {
+      patterns.forEach((entry, idx) => {
         if (
           typeof entry.bankId !== "number" ||
           typeof entry.senderId !== "string" ||
