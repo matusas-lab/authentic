@@ -73,9 +73,9 @@ export function createBusiness(params: CreateBusinessParams): Business {
 export function createDefaultPreauthBusiness(): Business {
   return createBusiness({
     id: DEFAULT_PREAUTH_BUSINESS_ID,
-    name: "Personal",
-    code: "PERSONAL",
-    normalized_code: "personal",
+    name: "My Shop",
+    code: "MY_SHOP",
+    normalized_code: "my_shop",
     currency_code: "ETB",
     timezone: "Africa/Addis_Ababa",
     status: "active",

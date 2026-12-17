@@ -1,4 +1,5 @@
 import { batch } from "@legendapp/state";
+import { nowIsoString } from "../models/_id";
 import type { Transaction } from "../models/transaction";
 import { transactionProvider$ } from "../providers/transaction_provider";
 
@@ -68,6 +69,60 @@ export function upsertTransactions(txs: readonly Transaction[]): void {
 
 export function deleteTransaction(id: string): void {
   transactionProvider$.byId[id].delete();
+}
+
+export function deleteTransactionsByIds(ids: Iterable<string>): number {
+  const targets = new Set<string>();
+  for (const id of ids) {
+    const trimmed = id.trim();
+    if (trimmed) targets.add(trimmed);
+  }
+  if (targets.size === 0) return 0;
+
+  let deleted = 0;
+  batch(() => {
+    for (const id of targets) {
+      if (transactionProvider$.byId[id].peek()) {
+        transactionProvider$.byId[id].delete();
+        deleted += 1;
+      }
+    }
+  });
+  return deleted;
+}
+
+export function setTransactionCategory(params: {
+  transactionId: string;
+  categoryId: string | null;
+}): Transaction | null {
+  const existing = transactionProvider$.byId[params.transactionId].peek();
+  if (!existing) return null;
+
+  const updated: Transaction = {
+    ...existing,
+    category_id: params.categoryId,
+    category_ids: params.categoryId ? [params.categoryId] : null,
+    updated_at: nowIsoString(),
+  };
+  transactionProvider$.byId[params.transactionId].set(updated);
+  return updated;
+}
+
+export function updateTransactionNote(params: {
+  transactionId: string;
+  note: string | null;
+}): Transaction | null {
+  const existing = transactionProvider$.byId[params.transactionId].peek();
+  if (!existing) return null;
+
+  const trimmed = params.note?.trim() ?? "";
+  const updated: Transaction = {
+    ...existing,
+    note: trimmed.length > 0 ? trimmed : null,
+    updated_at: nowIsoString(),
+  };
+  transactionProvider$.byId[params.transactionId].set(updated);
+  return updated;
 }
 
 export function deleteTransactionsByReferences(

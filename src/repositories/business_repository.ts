@@ -103,3 +103,16 @@ export function initializeDefaultBusinessContext(): {
 
   return { business, branch };
 }
+
+export function resetBusinessContextToDefault(): {
+  business: Business;
+  branch: Branch;
+} {
+  batch(() => {
+    businessProvider$.businesses.set({});
+    businessProvider$.branches.set({});
+    businessProvider$.activeBusinessId.set(null);
+    businessProvider$.activeBranchId.set(null);
+  });
+  return initializeDefaultBusinessContext();
+}

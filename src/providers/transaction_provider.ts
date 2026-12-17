@@ -21,3 +21,21 @@ export const transactionList$ = computed<Transaction[]>(() =>
     b.captured_at.localeCompare(a.captured_at),
   ),
 );
+
+export function filterTodayTransactions(
+  transactions: readonly Transaction[],
+  now: Date = new Date(),
+): Transaction[] {
+  return transactions.filter((tx) => {
+    const dt = new Date(tx.transaction_at ?? tx.captured_at);
+    return (
+      dt.getFullYear() === now.getFullYear() &&
+      dt.getMonth() === now.getMonth() &&
+      dt.getDate() === now.getDate()
+    );
+  });
+}
+
+export const todayTransactions$ = computed<Transaction[]>(() =>
+  filterTodayTransactions(transactionList$.get()),
+);

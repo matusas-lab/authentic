@@ -4,13 +4,32 @@
  * Functional TypeScript 1:1 port of Totals' `app/lib/utils/account_identity.dart`.
  */
 
+import { getAllBanks } from "../data/all_banks_from_assets";
 import type { Account } from "../models/account";
-import type { Bank } from "../models/bank";
+import { type Bank, createBank } from "../models/bank";
 import {
   type Transaction,
   automaticOwnerAssignment,
   defaultOwnerAssignment,
 } from "../models/transaction";
+
+export const BANK_OWNERSHIP_BY_ID = new Map<
+  number,
+  Pick<Bank, "id" | "sim_based" | "uniform_masking" | "mask_pattern">
+>(
+  getAllBanks().map((bank) => [
+    bank.id,
+    createBank({
+      id: bank.id,
+      code: bank.shortName,
+      name: bank.name,
+      short_name: bank.shortName,
+      sim_based: bank.simBased ?? false,
+      uniform_masking: bank.uniformMasking ?? false,
+      mask_pattern: bank.maskPattern ?? null,
+    }),
+  ]),
+);
 
 export interface ResolvedSmsOwnership {
   readonly account: Account;
