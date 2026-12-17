@@ -25,6 +25,7 @@ import {
   getActiveBranch,
   getActiveBusiness,
   initializeDefaultBusinessContext,
+  resetBusinessContextToDefault,
 } from "../business_repository";
 import {
   clearTransactions,
@@ -76,6 +77,14 @@ describe("MMKV v4 Repositories & Legend-State v2 Providers", () => {
     const second = initializeDefaultBusinessContext();
     expect(second.business.id).toBe(DEFAULT_PREAUTH_BUSINESS_ID);
     expect(Object.keys(businessProvider$.businesses.peek())).toHaveLength(1);
+
+    // Resetting replaces stale cached business with fresh default ("My Shop")
+    businessProvider$.businesses[DEFAULT_PREAUTH_BUSINESS_ID].name.set(
+      "Stale Name",
+    );
+    const reset = resetBusinessContextToDefault();
+    expect(reset.business.name).toBe("My Shop");
+    expect(activeBusiness$.peek()?.name).toBe("My Shop");
   });
 
   it("upserts and queries Transactions by source_fingerprint and business_id", () => {

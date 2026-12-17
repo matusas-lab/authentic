@@ -1,6 +1,7 @@
 import type { AppStateStatus } from "react-native";
 import { mapPersistences } from "@legendapp/state/persist";
 import * as Notifications from "expo-notifications";
+import * as ExpoSmsListener from "expo-sms-listener";
 import { CASH_CONSTANTS, buildAtmReference } from "../../constants/cash_constants";
 import { createAccount } from "../../models/account";
 import { createAutoCategoryRule } from "../../models/auto_category_rule";
@@ -918,5 +919,30 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     expect(stored[0].body).toBe(unparseableCbeBody);
     expect(stored[0].reason).toBe("No matching pattern found");
     expect(stored[0].received_at).toBe(receivedAt.toISOString());
+  });
+
+  it("does not start expo-sms-listener foreground service by default and invokes injected stopService on stop()", async () => {
+    const startSpy = jest.spyOn(ExpoSmsListener, "startSmsListenerServiceAsync");
+    let stopServiceCalled = false;
+
+    const handle = await startSmsIngestion({
+      subscribeAppState: false,
+      ports: {
+        smsListener: {
+          checkPermission: async () => ({ granted: true }),
+          addListener: () => ({ remove: () => {} }),
+          stopService: async () => {
+            stopServiceCalled = true;
+          },
+        },
+      },
+    });
+
+    expect(handle.granted).toBe(true);
+    expect(startSpy).not.toHaveBeenCalled();
+
+    handle.stop();
+    expect(stopServiceCalled).toBe(true);
+    startSpy.mockRestore();
   });
 });

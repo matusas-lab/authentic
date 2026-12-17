@@ -120,6 +120,9 @@ describe("Pure snake_case domain models", () => {
     it("creates valid Account, Bank, Business, Branch, FailedParse, AutoCategoryRule, and LoanDebt records", () => {
       const business = createDefaultPreauthBusiness();
       expect(business.id).toBe(DEFAULT_PREAUTH_BUSINESS_ID);
+      expect(business.name).toBe("My Shop");
+      expect(business.code).toBe("MY_SHOP");
+      expect(business.normalized_code).toBe("my_shop");
       expect(businessSchema.safeParse(business).success).toBe(true);
 
       const branch = createDefaultPreauthMainBranch(business.id);

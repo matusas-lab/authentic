@@ -7,7 +7,9 @@ import { DEFAULT_PREAUTH_BUSINESS_ID } from "../../models/business";
 import { createTransaction } from "../../models/transaction";
 import {
   TRANSACTION_NOTIFICATION_CHANNEL_ID,
+  arePermissionsGranted,
   dismissTransactionNotification,
+  requestPermissionsIfNeeded,
   resetNotificationServiceForTests,
   showTransactionNotification,
 } from "../notification_service";
@@ -209,6 +211,43 @@ describe("Local Notifications & Self-Transfer Suppression", () => {
         categories: [{ id: "cat-self-uuid", name: "Self" }],
       }).map((t) => t.reference),
     ).toEqual(["SELF-CAT-1"]);
+  });
+
+  it("checks and requests notification permissions when not yet granted", async () => {
+    const getPermsSpy = jest
+      .spyOn(Notifications, "getPermissionsAsync")
+      .mockResolvedValueOnce({
+        status: Notifications.PermissionStatus.UNDETERMINED,
+        expires: "never",
+        granted: false,
+        canAskAgain: true,
+      })
+      .mockResolvedValueOnce({
+        status: Notifications.PermissionStatus.UNDETERMINED,
+        expires: "never",
+        granted: false,
+        canAskAgain: true,
+      });
+    const reqPermsSpy = jest
+      .spyOn(Notifications, "requestPermissionsAsync")
+      .mockResolvedValueOnce({
+        status: Notifications.PermissionStatus.GRANTED,
+        expires: "never",
+        granted: true,
+        canAskAgain: true,
+      });
+
+    expect(await arePermissionsGranted()).toBe(false);
+    expect(await requestPermissionsIfNeeded()).toBe(true);
+    expect(reqPermsSpy).toHaveBeenCalledTimes(1);
+    expect(
+      mockNotifications.__mockNotificationState.channels.has(
+        TRANSACTION_NOTIFICATION_CHANNEL_ID,
+      ),
+    ).toBe(true);
+
+    getPermsSpy.mockRestore();
+    reqPermsSpy.mockRestore();
   });
 });
 
