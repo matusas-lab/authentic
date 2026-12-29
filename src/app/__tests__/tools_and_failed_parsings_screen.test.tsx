@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react-native";
 import { router } from "expo-router";
+import { Share } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { TamaguiProvider, Theme } from "tamagui";
 
@@ -28,10 +29,17 @@ import {
   clearTransactions,
   getTransactionByReference,
 } from "@/repositories/transaction_repository";
+import {
+  listDiagnostics,
+  recordDiagnostic,
+  recordQuarantinedTable,
+  resetDiagnosticsForTests,
+} from "@/utils/device_diagnostics";
+import * as reparseService from "@/services/account_transaction_reparse_service";
 import tamaguiConfig from "../../../tamagui.config";
 import BusinessSettingsScreen from "../(tabs)/settings";
-import FailedParsingsScreen from "../failed-parsings";
-import ToolsScreen from "../tools";
+import FailedParsingsScreen from "../(tabs)/failed-parsings";
+import ToolsScreen from "../(tabs)/tools";
 
 jest.mock("expo-router", () => ({
   router: {
@@ -83,6 +91,7 @@ async function renderWithTamagui(ui: React.ReactElement) {
 describe("Business Settings — Tools & Failed Parsings Inspector", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    resetDiagnosticsForTests();
     clearFailedParses();
     clearTransactions();
     clearAccounts();
@@ -268,5 +277,93 @@ describe("Business Settings — Tools & Failed Parsings Inspector", () => {
       expect(screen.getByTestId("failed-parsings-empty-state")).toBeTruthy();
       expect(failedParseList$.peek()).toHaveLength(0);
     });
+  });
+
+  it("displays Device Diagnostics card in Tools, shares diagnostic report, clears log, and shares failed parse sample", async () => {
+    const shareSpy = jest
+      .spyOn(Share, "share")
+      .mockResolvedValue({ action: Share.sharedAction });
+
+    recordDiagnostic({
+      category: "headless_sms",
+      code: "HEADLESS_SMS_TASK_FAILED",
+      message: "Background MMKV lock",
+    });
+    recordQuarantinedTable({
+      table: "authentic_accounts",
+      quarantinedAt: "2026-12-22T00:00:00.000Z",
+      byteLength: 42,
+      preview: "{bad",
+      reason: "Invalid JSON",
+    });
+
+    await renderWithTamagui(<ToolsScreen />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("tools-diagnostics-card")).toBeTruthy();
+      expect(screen.getByTestId("tools-diagnostics-count")).toBeTruthy();
+      expect(screen.getByTestId("tools-quarantine-warning")).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId("tools-share-diagnostics-button"));
+    expect(shareSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("HEADLESS_SMS_TASK_FAILED"),
+      }),
+    );
+
+    await fireEvent.press(screen.getByTestId("tools-clear-diagnostics-button"));
+    expect(listDiagnostics()).toHaveLength(0);
+
+    addFailedParse(
+      {
+        business_id: BUSINESS_ID,
+        sender: "AwashBank",
+        body: "Unparsed sample SMS body",
+        reason: "No matching pattern found",
+        received_at: "2026-12-01T10:00:00.000Z",
+      },
+      "fp-share-1",
+    );
+
+    await renderWithTamagui(<FailedParsingsScreen />);
+    await fireEvent.press(screen.getByTestId("failed-parse-share-fp-share-1"));
+    expect(shareSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("Unparsed sample SMS body"),
+      }),
+    );
+
+    shareSpy.mockRestore();
+  });
+
+  it("handles Retry All exceptions cleanly with inline error feedback and diagnostic recording", async () => {
+    addFailedParse(
+      {
+        business_id: BUSINESS_ID,
+        sender: "CBE",
+        body: "Malformed entry",
+        reason: "No matching pattern found",
+        received_at: "2026-12-01T10:00:00.000Z",
+      },
+      "fp-err-1",
+    );
+
+    const retryAllSpy = jest
+      .spyOn(reparseService, "reparseFailedParses")
+      .mockRejectedValueOnce(new Error("Pattern storage unavailable"));
+
+    await renderWithTamagui(<FailedParsingsScreen />);
+    await fireEvent.press(screen.getByTestId("failed-parsings-retry-all-button"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("failed-parsings-feedback")).toBeTruthy();
+      expect(screen.getByText("Pattern storage unavailable")).toBeTruthy();
+    });
+
+    expect(listDiagnostics().some((d) => d.code === "FAILED_PARSINGS_RETRY_ALL_FAILED")).toBe(
+      true,
+    );
+    retryAllSpy.mockRestore();
   });
 });

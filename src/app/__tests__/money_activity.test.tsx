@@ -11,6 +11,7 @@ import { createAccount } from "@/models/account";
 import { createTransaction } from "@/models/transaction";
 import { createTransactionSourceSmsRecord } from "@/models/transaction_source_sms";
 import { clearAccounts, saveAccount } from "@/repositories/account_repository";
+import { setActiveBusinessContext } from "@/repositories/business_repository";
 import {
   clearCategories,
   ensureDefaultCategories,
@@ -53,6 +54,7 @@ describe("Money > Activity Integration (M2-07)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (useLocalSearchParams as jest.Mock).mockReturnValue({});
+    setActiveBusinessContext(BUSINESS_ID, BRANCH_ID);
     clearAccounts();
     clearTransactions();
     clearTransactionSourceSms();

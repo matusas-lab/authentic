@@ -8,7 +8,9 @@ import { createAccount } from "@/models/account";
 import { createTransaction } from "@/models/transaction";
 import { accountProvider$ } from "@/providers/account_provider";
 import { transactionList$ } from "@/providers/transaction_provider";
+import { setShowBalance } from "@/providers/ui_preferences_provider";
 import { clearAccounts, saveAccount } from "@/repositories/account_repository";
+import { initializeDefaultBusinessContext } from "@/repositories/business_repository";
 import { clearFailedParses } from "@/repositories/failed_parse_repository";
 import {
   clearTransactions,
@@ -43,29 +45,31 @@ describe("M2-02 Money > Accounts Grid, Auto-Detected Banks & AddAccountSheet", (
   beforeEach(() => {
     jest.clearAllMocks();
     (useLocalSearchParams as jest.Mock).mockReturnValue({ tab: "accounts" });
+    initializeDefaultBusinessContext();
     clearTransactions();
     clearTransactionSourceSms();
     clearFailedParses();
     clearAccounts();
     clearDetectedBanksCache();
+    setShowBalance(false);
   });
 
   it("renders TOTAL BALANCE summary with privacy eye toggle and configured Bank cards", async () => {
-    saveAccount(
-      createAccount({
-        business_id: "00000000-0000-4000-8000-000000000001",
-        branch_id: null,
-        bank_id: 1,
-        account_number_masked: "1***4623",
-        account_match_key: "1000181714623",
-        account_holder_name: "Matusala",
-        balance: 2500,
-        include_in_totals: true,
-      }),
-    );
+    const cbeAcc = createAccount({
+      business_id: "00000000-0000-4000-8000-000000000001",
+      branch_id: null,
+      bank_id: 1,
+      account_number_masked: "1***4623",
+      account_match_key: "1000181714623",
+      account_holder_name: "Matusala",
+      balance: 2500,
+      include_in_totals: true,
+    });
+    saveAccount(cbeAcc);
     upsertTransaction(
       createTransaction({
         business_id: "00000000-0000-4000-8000-000000000001",
+        account_id: cbeAcc.id,
         bank_id: 1,
         amount: 2500,
         type: "CREDIT",
@@ -76,7 +80,7 @@ describe("M2-02 Money > Accounts Grid, Auto-Detected Banks & AddAccountSheet", (
     const fakeInboxReader: InboxReader = jest.fn(async () => []);
     await renderMoneyAccounts(fakeInboxReader);
 
-    expect(screen.getByText("TOTAL BALANCE")).toBeTruthy();
+    expect(screen.getByText("Bank BALANCE")).toBeTruthy();
     expect(screen.getByText("ETB ***")).toBeTruthy();
     expect(screen.getByText("1 Bank | 1 Account | 1 Transaction")).toBeTruthy();
     expect(screen.getByText("CBE")).toBeTruthy();
@@ -239,5 +243,22 @@ describe("M2-02 Money > Accounts Grid, Auto-Detected Banks & AddAccountSheet", (
 
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
     expect(screen.getAllByText("ETB 2,695.27").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("displays an inline detection banner when inbox bank detection fails with READ_SMS permission denial", async () => {
+    const deniedInboxReader: InboxReader = jest.fn(async () => {
+      const err = new Error("READ_SMS permission not granted");
+      (err as Error & { code?: string }).code = "ERR_SMS_PERMISSION_DENIED";
+      throw err;
+    });
+
+    await renderMoneyAccounts(deniedInboxReader);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("accounts-detection-error")).toBeTruthy();
+      expect(
+        screen.getByText("SMS permission is required to read bank messages."),
+      ).toBeTruthy();
+    });
   });
 });

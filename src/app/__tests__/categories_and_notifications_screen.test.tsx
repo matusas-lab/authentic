@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react-native";
 import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
+import { Linking } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { TamaguiProvider, Theme } from "tamagui";
 
@@ -28,8 +29,8 @@ import { upsertAutoCategoryRule } from "@/repositories/auto_category_rule_reposi
 import { clearCategories } from "@/repositories/category_repository";
 import tamaguiConfig from "../../../tamagui.config";
 import BusinessSettingsScreen from "../(tabs)/settings";
-import CategoriesScreen from "../categories";
-import NotificationsScreen from "../notifications";
+import CategoriesScreen from "../(tabs)/categories";
+import NotificationsScreen from "../(tabs)/notifications";
 
 jest.mock("expo-router", () => ({
   router: {
@@ -293,6 +294,13 @@ describe("M2-09 Business Settings — Categories & Notifications Preferences", (
     );
     await fireEvent.press(screen.getByTestId("quick-cat-save-button"));
 
+    // Toggle Manager / Finance role access ON while Cashier remains OFF
+    await fireEvent(
+      screen.getByTestId("notif-role-switch-manager"),
+      "onCheckedChange",
+      true,
+    );
+
     const prefs = notificationSettingsProvider$.peek();
     expect(prefs.transactionAlertsEnabled).toBe(false);
     expect(prefs.failedParseAlertsEnabled).toBe(false);
@@ -305,6 +313,7 @@ describe("M2-09 Business Settings — Categories & Notifications Preferences", (
     expect(prefs.quickCategorizeExpenseIds).toContain(
       "c0000000-0000-4000-8000-000000000004",
     );
+    expect(prefs.quickCategorizeAllowedRoles).toEqual(["owner", "manager"]);
 
     // Request permission
     await fireEvent.press(screen.getByTestId("notif-enable-permission-button"));
@@ -317,4 +326,32 @@ describe("M2-09 Business Settings — Categories & Notifications Preferences", (
     await fireEvent.press(screen.getByTestId("notifications-back-button"));
     expect(router.back).toHaveBeenCalled();
   }, 15000);
+
+  it("shows error notice when test summary scheduling returns null and exposes Open Settings when denied", async () => {
+    await renderWithTamagui(<NotificationsScreen />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("notif-open-settings-button")).toBeTruthy();
+    });
+
+    const openSettingsSpy = jest
+      .spyOn(Linking, "openSettings")
+      .mockResolvedValueOnce();
+    await fireEvent.press(screen.getByTestId("notif-open-settings-button"));
+    expect(openSettingsSpy).toHaveBeenCalledTimes(1);
+    openSettingsSpy.mockRestore();
+
+    const scheduleSpy = jest
+      .spyOn(Notifications, "scheduleNotificationAsync")
+      .mockRejectedValue(new Error("API 24 schedule failure"));
+    await fireEvent.press(screen.getByTestId("notif-test-daily-row"));
+    await waitFor(() => {
+      expect(screen.getByTestId("notif-test-feedback")).toBeTruthy();
+      expect(
+        screen.getByText(/Could not send sample daily summary/i),
+      ).toBeTruthy();
+    });
+    expect(screen.queryByText("Sample daily summary sent")).toBeNull();
+    scheduleSpy.mockRestore();
+  });
 });

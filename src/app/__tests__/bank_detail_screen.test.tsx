@@ -13,12 +13,13 @@ import { accountList$ } from "@/providers/account_provider";
 import { accountsOverviewSummary$ } from "@/providers/transaction_selectors";
 import { setShowBalance } from "@/providers/ui_preferences_provider";
 import { clearAccounts, saveAccount } from "@/repositories/account_repository";
+import { initializeDefaultBusinessContext } from "@/repositories/business_repository";
 import {
   clearTransactions,
   upsertTransaction,
 } from "@/repositories/transaction_repository";
 import tamaguiConfig from "../../../tamagui.config";
-import BankDetailScreen from "../bank/[bankId]";
+import BankDetailScreen from "../(tabs)/bank/[bankId]";
 
 jest.mock("expo-router", () => ({
   router: {
@@ -47,6 +48,7 @@ function renderWithTamagui(ui: React.ReactElement) {
 describe("BankDetailView, Cash Wallet Reconciliation & AccountActionsSheet (M2-04)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    initializeDefaultBusinessContext();
     clearTransactions();
     clearAccounts();
     setShowBalance(false);
@@ -114,12 +116,6 @@ describe("BankDetailView, Cash Wallet Reconciliation & AccountActionsSheet (M2-0
     expect(screen.getByText("1000181714623")).toBeTruthy();
     expect(screen.getByText("1000181718888")).toBeTruthy();
     expect(screen.getByText("Default")).toBeTruthy();
-    expect(screen.getByText("Other transactions")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Add the matching account and Authentic will move these automatically.",
-      ),
-    ).toBeTruthy();
     expect(screen.getByLabelText("Reparse accounts")).toBeTruthy();
 
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
@@ -154,6 +150,7 @@ describe("BankDetailView, Cash Wallet Reconciliation & AccountActionsSheet (M2-0
       bankId: String(CASH_CONSTANTS.BANK_ID),
     });
     await renderWithTamagui(<BankDetailScreen />);
+    expect(screen.getByText("Quick add")).toBeTruthy();
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
     expect(screen.getAllByText("ETB 250.00").length).toBeGreaterThanOrEqual(1);
 
@@ -183,6 +180,20 @@ describe("BankDetailView, Cash Wallet Reconciliation & AccountActionsSheet (M2-0
 
     await waitFor(() => {
       expect(screen.getAllByText("ETB 0.00").length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Quick add Expense from Cash Wallet screen opens Add Expense with Cash Wallet selected
+    await fireEvent.press(screen.getByLabelText("Cash Wallet Expense"));
+    await waitFor(() => {
+      expect(screen.getByText("Add Expense")).toBeTruthy();
+      expect(screen.getByText("Save Expense")).toBeTruthy();
+    });
+    await fireEvent.changeText(screen.getByLabelText("Cash Amount"), "40");
+    await fireEvent.changeText(screen.getByLabelText("Cash Note"), "Coffee");
+    await fireEvent.press(screen.getByLabelText("Save Cash Transaction"));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("-ETB 40.00").length).toBeGreaterThanOrEqual(1);
     });
   });
 

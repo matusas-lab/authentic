@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react-native";
 import { useLocalSearchParams } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { TamaguiProvider } from "tamagui";
+import { initializeDefaultBusinessContext } from "@/repositories/business_repository";
 import tamaguiConfig from "../../../tamagui.config";
 import MoneyScreen from "../(tabs)/money";
 
@@ -27,6 +28,7 @@ function renderMoney() {
 describe("MoneyScreen Sub-Tabs (M2-01)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    initializeDefaultBusinessContext();
   });
 
   it("defaults to Activity and allows switching to Accounts", async () => {
@@ -38,13 +40,13 @@ describe("MoneyScreen Sub-Tabs (M2-01)", () => {
     ).toBeTruthy();
 
     await fireEvent.press(screen.getByText("Accounts"));
-    expect(screen.getByText("TOTAL BALANCE")).toBeTruthy();
+    expect(screen.getByText("Bank BALANCE")).toBeTruthy();
   });
 
   it("opens directly on Accounts when tab=accounts route param is provided", async () => {
     (useLocalSearchParams as jest.Mock).mockReturnValue({ tab: "accounts" });
     await renderMoney();
 
-    expect(screen.getByText("TOTAL BALANCE")).toBeTruthy();
+    expect(screen.getByText("Bank BALANCE")).toBeTruthy();
   });
 });

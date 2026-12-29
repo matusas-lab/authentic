@@ -1,3 +1,14 @@
+import { BankDetailView } from "@/components/accounts/bank-detail-view";
+import { createAccount } from "@/models/account";
+import { DEFAULT_PREAUTH_MAIN_BRANCH_ID } from "@/models/branch";
+import { DEFAULT_PREAUTH_BUSINESS_ID } from "@/models/business";
+import { clearAccounts, saveAccount } from "@/repositories/account_repository";
+import { initializeDefaultBusinessContext } from "@/repositories/business_repository";
+import {
+  clearTransactions,
+  getAllTransactions,
+} from "@/repositories/transaction_repository";
+import type { SmsIngestionPorts } from "@/services/sms_service";
 import {
   fireEvent,
   render,
@@ -7,18 +18,8 @@ import {
 import { router } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { TamaguiProvider } from "tamagui";
-import { BankDetailView } from "@/components/accounts/bank-detail-view";
-import { createAccount } from "@/models/account";
-import { DEFAULT_PREAUTH_MAIN_BRANCH_ID } from "@/models/branch";
-import { DEFAULT_PREAUTH_BUSINESS_ID } from "@/models/business";
-import { clearAccounts, saveAccount } from "@/repositories/account_repository";
-import {
-  clearTransactions,
-  getAllTransactions,
-} from "@/repositories/transaction_repository";
-import type { SmsIngestionPorts } from "@/services/sms_service";
+import AccountReparseResultScreen from "../(tabs)/reparse-result";
 import tamaguiConfig from "../../../tamagui.config";
-import AccountReparseResultScreen from "../reparse-result";
 
 jest.mock("expo-router", () => ({
   router: {
@@ -47,6 +48,7 @@ function renderWithTamagui(ui: React.ReactElement) {
 describe("AccountReparseSheet & AccountReparseResultPage (M2-06)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    initializeDefaultBusinessContext();
     clearTransactions();
     clearAccounts();
   });
@@ -125,4 +127,54 @@ describe("AccountReparseSheet & AccountReparseResultPage (M2-06)", () => {
     expect(screen.getByText(/SMS source: Dear Matusala/)).toBeTruthy();
     expect(getAllTransactions()).toHaveLength(1);
   }, 15000);
+
+  it("shows permissionDenied message on AccountReparseResultPage instead of 0 imported when READ_SMS is denied", async () => {
+    const cbeAccount = createAccount({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+      bank_id: 1,
+      account_number_masked: "1***4623",
+      account_match_key: "1000181714623",
+      account_holder_name: "Matusala",
+      balance: 195.27,
+      is_default: true,
+    });
+    saveAccount(cbeAccount);
+
+    await renderWithTamagui(
+      <BankDetailView
+        bankId={1}
+        showBalance={false}
+        onToggleBalance={jest.fn()}
+        onSelectBank={jest.fn()}
+        onBackToOverview={jest.fn()}
+        onAddAccountForBank={jest.fn()}
+        ports={{
+          inboxReader: async () => {
+            const err = new Error("READ_SMS permission not granted");
+            (err as Error & { code?: string }).code =
+              "ERR_SMS_PERMISSION_DENIED";
+            throw err;
+          },
+        }}
+      />,
+    );
+
+    await fireEvent.press(screen.getByLabelText("Reparse accounts"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Reparse 1 selection")).toBeTruthy();
+    });
+    await fireEvent.press(screen.getByText("Reparse 1 selection"));
+
+    await waitFor(() => {
+      expect(router.push).toHaveBeenCalledWith("/reparse-result");
+    });
+
+    await renderWithTamagui(<AccountReparseResultScreen />);
+
+    expect(
+      screen.getByText("SMS permission is required to read bank messages."),
+    ).toBeTruthy();
+  });
 });

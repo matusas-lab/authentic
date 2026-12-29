@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { router } from "expo-router";
+import { Linking } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { TamaguiProvider } from "tamagui";
 import tamaguiConfig from "../../../tamagui.config";
@@ -12,6 +13,11 @@ import { createTransaction } from "@/models/transaction";
 import { transactionList$ } from "@/providers/transaction_provider";
 import { setShowBalance } from "@/providers/ui_preferences_provider";
 import { clearAccounts, saveAccount } from "@/repositories/account_repository";
+import { initializeDefaultBusinessContext } from "@/repositories/business_repository";
+import {
+  clearCategories,
+  ensureDefaultCategories,
+} from "@/repositories/category_repository";
 import {
   clearTransactions,
   upsertTransaction,
@@ -23,6 +29,10 @@ jest.mock("expo-router", () => ({
   router: {
     push: jest.fn(),
   },
+  useRouter: () => ({
+    push: jest.fn(),
+    back: jest.fn(),
+  }),
 }));
 
 const INITIAL_METRICS = {
@@ -43,6 +53,9 @@ function renderHome(ports?: SmsIngestionPorts) {
 describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    initializeDefaultBusinessContext();
+    clearCategories();
+    ensureDefaultCategories(DEFAULT_PREAUTH_BUSINESS_ID);
     clearTransactions();
     clearAccounts();
     setShowBalance(false);
@@ -55,7 +68,7 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
     expect(screen.getByText("No bank accounts added yet.")).toBeTruthy();
     expect(screen.getByText("Open Accounts")).toBeTruthy();
 
-    expect(screen.queryByText("TOTAL BALANCE")).toBeNull();
+    expect(screen.queryByText("Bank BALANCE")).toBeNull();
   });
 
   it("navigates to Money > Accounts when Open Accounts is pressed", async () => {
@@ -72,8 +85,8 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
   it("still shows GET STARTED when only the default Cash Wallet exists", async () => {
     saveAccount(
       createAccount({
-        business_id: "biz-1",
-        branch_id: "br-1",
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
         bank_id: CASH_CONSTANTS.BANK_ID,
         account_number_masked: CASH_CONSTANTS.DEFAULT_ACCOUNT_NUMBER,
         account_match_key: CASH_CONSTANTS.DEFAULT_ACCOUNT_NUMBER,
@@ -85,14 +98,14 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
     await renderHome();
 
     expect(screen.getByText("GET STARTED")).toBeTruthy();
-    expect(screen.queryByText("TOTAL BALANCE")).toBeNull();
+    expect(screen.queryByText("Bank BALANCE")).toBeNull();
   });
 
   it("suppresses GET STARTED and renders TOTAL BALANCE once a bank Account exists", async () => {
     saveAccount(
       createAccount({
-        business_id: "biz-1",
-        branch_id: "br-1",
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
         bank_id: 1,
         account_number_masked: "1***4623",
         account_match_key: "1000181714623",
@@ -105,7 +118,7 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
 
     expect(screen.queryByText("GET STARTED")).toBeNull();
     expect(screen.queryByText("No bank accounts added yet.")).toBeNull();
-    expect(screen.getByText("TOTAL BALANCE")).toBeTruthy();
+    expect(screen.getByText("Bank BALANCE")).toBeTruthy();
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
     expect(screen.getAllByText("ETB 1,250.50").length).toBeGreaterThanOrEqual(1);
   });
@@ -113,8 +126,8 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
   it("clears MMKV data and shows GET STARTED when Clear MMKV Data is pressed", async () => {
     saveAccount(
       createAccount({
-        business_id: "biz-1",
-        branch_id: "br-1",
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
         bank_id: 1,
         account_number_masked: "1***4623",
         account_match_key: "1000181714623",
@@ -124,31 +137,31 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
     );
 
     await renderHome();
-    expect(screen.getByText("TOTAL BALANCE")).toBeTruthy();
+    expect(screen.getByText("Bank BALANCE")).toBeTruthy();
 
     await fireEvent.press(screen.getByText("Clear MMKV Data"));
 
     expect(screen.getByText("GET STARTED")).toBeTruthy();
-    expect(screen.queryByText("TOTAL BALANCE")).toBeNull();
+    expect(screen.queryByText("Bank BALANCE")).toBeNull();
   });
 
   it("toggles privacy eye, displays Today/This week summaries, and toggles 7D/30D chart on populated Home (M2-03)", async () => {
-    saveAccount(
-      createAccount({
-        business_id: "biz-1",
-        branch_id: "br-1",
-        bank_id: 1,
-        account_number_masked: "1***4623",
-        account_match_key: "1000181714623",
-        account_holder_name: "Matusala Abrha",
-        balance: 2500,
-      }),
-    );
+    const cbeAcc = createAccount({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+      bank_id: 1,
+      account_number_masked: "1***4623",
+      account_match_key: "1000181714623",
+      account_holder_name: "Matusala Abrha",
+      balance: 2500,
+    });
+    saveAccount(cbeAcc);
 
     const nowIso = new Date().toISOString();
     upsertTransaction(
       createTransaction({
-        business_id: "biz-1",
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        account_id: cbeAcc.id,
         bank_id: 1,
         amount: 450,
         type: "CREDIT",
@@ -210,11 +223,17 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
 
     await fireEvent.press(screen.getByLabelText("Cash Expense"));
     await waitFor(() => {
-      expect(screen.getByText("Cash Expense")).toBeTruthy();
+      expect(screen.getByText("Add Expense")).toBeTruthy();
+      expect(screen.getByText("Save Expense")).toBeTruthy();
     });
 
     await fireEvent.changeText(screen.getByLabelText("Cash Amount"), "85");
     await fireEvent.changeText(screen.getByLabelText("Cash Note"), "Taxi");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Category Transport & Fuel")).toBeTruthy();
+    });
+    await fireEvent.press(screen.getByLabelText("Category Transport & Fuel"));
+    await fireEvent.changeText(screen.getByLabelText("Balance After"), "415");
 
     await waitFor(() => {
       expect(
@@ -231,6 +250,9 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
       expect(cashTx?.amount).toBe(85);
       expect(cashTx?.type).toBe("DEBIT");
       expect(cashTx?.note).toBe("Taxi");
+      expect(cashTx?.receiver).toBe("Taxi");
+      expect(cashTx?.category_id).toBeTruthy();
+      expect(cashTx?.current_balance).toBe(415);
     });
 
     await fireEvent.press(screen.getByLabelText("Refresh today SMS"));
@@ -344,5 +366,49 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
       expect(screen.getByText("Transaction Details")).toBeTruthy();
     });
     expect(screen.getByText("FT26HOME999")).toBeTruthy();
+  });
+
+  it("displays and dismisses inline error banner when Refresh today SMS hits permission denial or query failure", async () => {
+    saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 1,
+        account_number_masked: "1***4623",
+        account_match_key: "1000181714623",
+        account_holder_name: "Matusala Abrha",
+        balance: 1000,
+      }),
+    );
+
+    await renderHome({
+      inboxReader: async () => {
+        const err = new Error("READ_SMS permission not granted");
+        (err as Error & { code?: string }).code = "ERR_SMS_PERMISSION_DENIED";
+        throw err;
+      },
+    });
+
+    await fireEvent.press(screen.getByLabelText("Refresh today SMS"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("home-refresh-sms-error")).toBeTruthy();
+      expect(
+        screen.getByText("SMS permission is required to read bank messages."),
+      ).toBeTruthy();
+      expect(screen.getByTestId("home-open-settings-button")).toBeTruthy();
+    });
+
+    const openSettingsSpy = jest
+      .spyOn(Linking, "openSettings")
+      .mockResolvedValueOnce();
+    await fireEvent.press(screen.getByTestId("home-open-settings-button"));
+    expect(openSettingsSpy).toHaveBeenCalledTimes(1);
+    openSettingsSpy.mockRestore();
+
+    await fireEvent.press(
+      screen.getByLabelText("Dismiss SMS refresh error"),
+    );
+    expect(screen.queryByTestId("home-refresh-sms-error")).toBeNull();
   });
 });

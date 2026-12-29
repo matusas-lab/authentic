@@ -11,7 +11,16 @@ import { createAccount } from "@/models/account";
 import { DEFAULT_PREAUTH_MAIN_BRANCH_ID } from "@/models/branch";
 import { DEFAULT_PREAUTH_BUSINESS_ID } from "@/models/business";
 import { createTransaction } from "@/models/transaction";
+import {
+  autoCategoryRuleProvider$,
+  setAutoCategorizationEnabled,
+} from "@/providers/auto_category_rule_provider";
 import { clearAccounts, saveAccount } from "@/repositories/account_repository";
+import { initializeDefaultBusinessContext } from "@/repositories/business_repository";
+import {
+  findMatchingAutoCategoryRule,
+  findMatchingAutoCategoryRules,
+} from "@/repositories/auto_category_rule_repository";
 import {
   clearCategories,
   getAllCategories,
@@ -22,7 +31,8 @@ import {
   upsertTransaction,
 } from "@/repositories/transaction_repository";
 import tamaguiConfig from "../../../tamagui.config";
-import AccountDetailScreen from "../account/[accountId]";
+import AccountDetailScreen from "../(tabs)/account/[accountId]";
+import { CashTransactionSheet } from "@/components/home/cash-transaction-sheet";
 
 jest.mock("expo-router", () => ({
   router: {
@@ -52,9 +62,12 @@ function renderAccountDetailScreen(accountId: string) {
 describe("AccountDetailPage, Search/Filter & CategorizeTransactionSheet (M2-05)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    initializeDefaultBusinessContext();
     clearTransactions();
     clearAccounts();
     clearCategories();
+    autoCategoryRuleProvider$.byId.set({});
+    autoCategoryRuleProvider$.enabled.set(true);
   });
 
   function seedAccountAndTransactions() {
@@ -168,6 +181,113 @@ describe("AccountDetailPage, Search/Filter & CategorizeTransactionSheet (M2-05)"
       expect(updated?.category_id).toBe(incomeCat.id);
     });
     expect(screen.getAllByText(incomeCat.name).length).toBeGreaterThan(0);
+    // Brand-new counterparty defaults unchecked, so no rule is created unless checked
+    expect(Object.keys(autoCategoryRuleProvider$.byId.peek())).toHaveLength(0);
+  });
+
+  it("creates an AutoCategoryRule when Auto-categorize future transactions is checked in CategorizeTransactionSheet", async () => {
+    const { account, txCredit } = seedAccountAndTransactions();
+    const categories = getAllCategories(DEFAULT_PREAUTH_BUSINESS_ID);
+    const incomeCat = categories.find((c) => c.flow === "income")!;
+
+    await renderAccountDetailScreen(account.id);
+
+    await waitFor(() => {
+      expect(screen.getByText("Categorize")).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByText("Categorize"));
+    const autoCheckbox = await screen.findByLabelText(
+      "Auto-categorize future transactions",
+    );
+    expect(autoCheckbox.props.accessibilityState?.checked).toBe(false);
+
+    const matches = screen.getAllByText(incomeCat.name);
+    await fireEvent.press(matches[matches.length - 1]);
+    await fireEvent.press(autoCheckbox);
+    await fireEvent.press(screen.getByText("Save Category"));
+
+    await waitFor(() => {
+      const rule = findMatchingAutoCategoryRule({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        counterparty: txCredit.creditor!,
+        flow: "income",
+      });
+      expect(rule?.category_id).toBe(incomeCat.id);
+    });
+  });
+
+  it("re-enables autoCategoryRuleProvider$.enabled when saving an Auto-categorize rule", async () => {
+    setAutoCategorizationEnabled(false);
+    const { account } = seedAccountAndTransactions();
+    const categories = getAllCategories(DEFAULT_PREAUTH_BUSINESS_ID);
+    const incomeCat = categories.find((c) => c.flow === "income")!;
+
+    await renderAccountDetailScreen(account.id);
+
+    await waitFor(() => {
+      expect(screen.getByText("Categorize")).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByText("Categorize"));
+    const autoCheckbox = await screen.findByLabelText(
+      "Auto-categorize future transactions",
+    );
+    const matches = screen.getAllByText(incomeCat.name);
+    await fireEvent.press(matches[matches.length - 1]);
+    await fireEvent.press(autoCheckbox);
+    await fireEvent.press(screen.getByText("Save Category"));
+
+    await waitFor(() => {
+      expect(autoCategoryRuleProvider$.enabled.peek()).toBe(true);
+    });
+  });
+
+  it("supports multi-select categories and dismissible remembered rule chips in CategorizeTransactionSheet", async () => {
+    const { account, txCredit } = seedAccountAndTransactions();
+    const categories = getAllCategories(DEFAULT_PREAUTH_BUSINESS_ID).filter(
+      (c) => c.flow === "income",
+    );
+    expect(categories.length).toBeGreaterThanOrEqual(2);
+    const catOne = categories[0]!;
+    const catTwo = categories[1]!;
+
+    await renderAccountDetailScreen(account.id);
+
+    await waitFor(() => {
+      expect(screen.getByText("Categorize")).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByText("Categorize"));
+    const autoCheckbox = await screen.findByLabelText(
+      "Auto-categorize future transactions",
+    );
+
+    const catOneMatches = screen.getAllByText(catOne.name);
+    await fireEvent.press(catOneMatches[catOneMatches.length - 1]);
+    const catTwoMatches = screen.getAllByText(catTwo.name);
+    await fireEvent.press(catTwoMatches[catTwoMatches.length - 1]);
+    await fireEvent.press(autoCheckbox);
+
+    // Dismiss catTwo from remembered chips while keeping both on the transaction
+    const dismissChip = await screen.findByLabelText(
+      `Dismiss remembered category ${catTwo.name}`,
+    );
+    await fireEvent.press(dismissChip);
+    await fireEvent.press(screen.getByText("Save Category"));
+
+    await waitFor(() => {
+      const updated = getAllTransactions().find((t) => t.id === txCredit.id);
+      expect(updated?.category_id).toBe(catOne.id);
+      expect(updated?.category_ids).toEqual([catOne.id, catTwo.id]);
+    });
+
+    const savedRules = findMatchingAutoCategoryRules({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      counterparty: txCredit.creditor!,
+      flow: "income",
+    });
+    expect(savedRules.map((r) => r.category_id)).toEqual([catOne.id]);
   });
 
   it("supports multi-select deletion of transactions from local MMKV state", async () => {
@@ -267,5 +387,57 @@ describe("AccountDetailPage, Search/Filter & CategorizeTransactionSheet (M2-05)"
       expect(screen.getByText("Transaction Details")).toBeTruthy();
     });
     expect(screen.getByText("FT26DETAIL88")).toBeTruthy();
+  });
+
+  it("does not update CashTransactionSheet while rendering AccountDetailPage when categories are unseeded", async () => {
+    const account = createAccount({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+      bank_id: 1,
+      account_number_masked: "1***4623",
+      account_match_key: "1000181714623",
+      account_holder_name: "Matusala",
+      balance: 2500,
+      is_default: true,
+    });
+    saveAccount(account);
+
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      (useLocalSearchParams as jest.Mock).mockReturnValue({
+        accountId: account.id,
+      });
+      const { rerender } = await render(
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <TamaguiProvider config={tamaguiConfig} defaultTheme="dark">
+            <CashTransactionSheet
+              open={false}
+              mode="DEBIT"
+              onOpenChange={jest.fn()}
+            />
+          </TamaguiProvider>
+        </SafeAreaProvider>,
+      );
+
+      await rerender(
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <TamaguiProvider config={tamaguiConfig} defaultTheme="dark">
+            <CashTransactionSheet
+              open={false}
+              mode="DEBIT"
+              onOpenChange={jest.fn()}
+            />
+            <AccountDetailScreen />
+          </TamaguiProvider>
+        </SafeAreaProvider>,
+      );
+
+      const setStateInRenderErrors = errorSpy.mock.calls
+        .map((args) => args.map(String).join(" "))
+        .filter((msg) => msg.includes("Cannot update a component"));
+      expect(setStateInRenderErrors).toEqual([]);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
