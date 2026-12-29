@@ -34,6 +34,13 @@ export const AUTHENTIC_TABS = [
   },
 ] as const;
 
+const SETTINGS_SUBROUTES = new Set([
+  "tools",
+  "categories",
+  "notifications",
+  "failed-parsings",
+]);
+
 const TAB_BY_NAME = new Map<string, (typeof AUTHENTIC_TABS)[number]>(
   AUTHENTIC_TABS.map((tab) => [tab.name, tab]),
 );
@@ -41,12 +48,13 @@ const TAB_BY_NAME = new Map<string, (typeof AUTHENTIC_TABS)[number]>(
 export function DarkTabBar({ state, descriptors, navigation }: AppTabBarProps) {
   const insets = useSafeAreaInsets();
   const theme = useTheme();
+  const activeRoute = state.routes[state.index];
 
   return (
     <XStack
       bg="background"
       borderTopWidth={1}
-      borderTopColor="borderColor"
+      borderTopColor="border-color"
       pt="2"
       pb={Math.max(insets.bottom, 10)}
       px="3"
@@ -54,78 +62,83 @@ export function DarkTabBar({ state, descriptors, navigation }: AppTabBarProps) {
       items="center"
       accessibilityRole="tablist"
     >
-      {state.routes.map((route, index) => {
-        const descriptor = descriptors[route.key];
-        const options = descriptor?.options;
-        const tabConfig = TAB_BY_NAME.get(route.name);
-        const label =
-          typeof options?.title === "string"
-            ? options.title
-            : (tabConfig?.label ?? route.name);
-        const accessibilityLabel =
-          options?.tabBarAccessibilityLabel ??
-          tabConfig?.accessibilityLabel ??
-          label;
-        const isFocused = state.index === index;
-        const colorToken = isFocused ? "color" : "textSecondary";
-        const tintColor = isFocused
-          ? theme.color.val
-          : theme.textSecondary.val;
+      {state.routes
+        .filter((route) => TAB_BY_NAME.has(route.name))
+        .map((route) => {
+          const descriptor = descriptors[route.key];
+          const options = descriptor?.options;
+          const tabConfig = TAB_BY_NAME.get(route.name);
+          const label =
+            typeof options?.title === "string"
+              ? options.title
+              : (tabConfig?.label ?? route.name);
+          const accessibilityLabel =
+            options?.tabBarAccessibilityLabel ??
+            tabConfig?.accessibilityLabel ??
+            label;
+          const isFocused =
+            activeRoute?.key === route.key ||
+            (route.name === "settings" &&
+              SETTINGS_SUBROUTES.has(activeRoute?.name ?? ""));
+          const colorToken = isFocused ? "color" : "placeholder-color";
+          const tintColor = isFocused
+            ? theme.color?.val
+            : theme["placeholder-color"]?.val;
 
-        const onPress = () => {
-          const event = navigation.emit({
-            type: "tabPress",
-            target: route.key,
-            canPreventDefault: true,
-          });
-          if (!isFocused && !event.defaultPrevented) {
-            navigation.navigate(route.name, route.params);
-          }
-        };
+          const onPress = () => {
+            const event = navigation.emit({
+              type: "tabPress",
+              target: route.key,
+              canPreventDefault: true,
+            });
+            if (!isFocused && !event.defaultPrevented) {
+              navigation.navigate(route.name, route.params);
+            }
+          };
 
-        const onLongPress = () => {
-          navigation.emit({
-            type: "tabLongPress",
-            target: route.key,
-          });
-        };
+          const onLongPress = () => {
+            navigation.emit({
+              type: "tabLongPress",
+              target: route.key,
+            });
+          };
 
-        return (
-          <Pressable
-            key={route.key}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: isFocused }}
-            accessibilityLabel={accessibilityLabel}
-            onPress={onPress}
-            onLongPress={onLongPress}
-            style={{ flex: 1, alignItems: "center" }}
-          >
-            <YStack items="center" gap="1" py="1">
-              {tabConfig ? (
-                <SymbolView
-                  name={tabConfig.icon}
-                  size={20}
-                  tintColor={tintColor}
+          return (
+            <Pressable
+              key={route.key}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: isFocused }}
+              accessibilityLabel={accessibilityLabel}
+              onPress={onPress}
+              onLongPress={onLongPress}
+              style={{ flex: 1, alignItems: "center" }}
+            >
+              <YStack items="center" gap="1" py="1">
+                {tabConfig ? (
+                  <SymbolView
+                    name={tabConfig.icon}
+                    size={20}
+                    tintColor={tintColor}
+                  />
+                ) : null}
+                <Text
+                  fontFamily="body"
+                  fontSize="2"
+                  fontWeight={isFocused ? "700" : "500"}
+                  color={colorToken}
+                >
+                  {label}
+                </Text>
+                <YStack
+                  w="1"
+                  h="1"
+                  rounded={999}
+                  bg={isFocused ? "color" : "transparent"}
                 />
-              ) : null}
-              <Text
-                fontFamily="body"
-                fontSize="2"
-                fontWeight={isFocused ? "700" : "500"}
-                color={colorToken}
-              >
-                {label}
-              </Text>
-              <YStack
-                w="1"
-                h="1"
-                rounded="pill"
-                bg={isFocused ? "color" : "transparent"}
-              />
-            </YStack>
-          </Pressable>
-        );
-      })}
+              </YStack>
+            </Pressable>
+          );
+        })}
     </XStack>
   );
 }

@@ -21,8 +21,8 @@ export function BankLogoAvatar({
       w={size}
       h={size}
       rounded={999}
-      bg="surface"
-      borderColor="borderColor"
+      bg="background-hover"
+      borderColor="border-color"
       borderWidth={1}
       items="center"
       justify="center"

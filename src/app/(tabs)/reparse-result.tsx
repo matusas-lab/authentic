@@ -11,7 +11,7 @@ export default observer(function AccountReparseResultScreen() {
   const summary = lastReparseResult$.get();
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background.val }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background?.val }}>
       {summary ? (
         <AccountReparseResultPage
           summary={summary}
@@ -20,8 +20,8 @@ export default observer(function AccountReparseResultScreen() {
       ) : (
         <YStack flex={1} bg="background" p={16} justify="center">
           <Card
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             p={20}
             gap={12}
@@ -29,8 +29,12 @@ export default observer(function AccountReparseResultScreen() {
             <Text color="color" fontSize={16} fontWeight="700">
               No reparse summary available
             </Text>
-            <Button bg="ctaLight" onPress={() => router.back()} self="flex-start">
-              <Text color="ctaLightText" fontWeight="700">
+            <Button
+              bg="accent-background"
+              onPress={() => router.back()}
+              self="flex-start"
+            >
+              <Text color="accent-color" fontWeight="700">
                 Back
               </Text>
             </Button>

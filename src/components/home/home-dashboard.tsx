@@ -2,7 +2,7 @@ import { batch } from "@legendapp/state";
 import { observer } from "@legendapp/state/react";
 import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -11,6 +11,7 @@ import {
   Paragraph,
   ScrollView,
   Text,
+  View,
   XStack,
   YStack,
   useTheme,
@@ -19,17 +20,25 @@ import {
 import { CategorizeTransactionSheet } from "@/components/accounts/categorize-transaction-sheet";
 import { CashTransactionSheet } from "@/components/home/cash-transaction-sheet";
 import { IncomeVsExpenseChart } from "@/components/home/income-vs-expense-chart";
+import { UnassignedTransactionsBanner } from "@/components/home/unassigned-transactions-banner";
 import { TransactionDetailsSheet } from "@/components/money/transaction-details-sheet";
 import { TotalBalanceCard } from "@/components/total-balance-card";
 import { CASH_CONSTANTS } from "@/constants/cash_constants";
 import type { Transaction } from "@/models/transaction";
-import { accountList$ } from "@/providers/account_provider";
+import {
+  accountList$,
+  businessAccountList$,
+} from "@/providers/account_provider";
+import { authState$ } from "@/providers/auth_provider";
 import { todayTransactions$ } from "@/providers/transaction_provider";
 import {
   accountsOverviewSummary$,
   homeDashboardMetrics$,
 } from "@/providers/transaction_selectors";
-import { showBalance$, toggleShowBalance } from "@/providers/ui_preferences_provider";
+import {
+  showBalance$,
+  toggleShowBalance,
+} from "@/providers/ui_preferences_provider";
 import { clearAccounts } from "@/repositories/account_repository";
 import { resetBusinessContextToDefault } from "@/repositories/business_repository";
 import { clearFailedParses } from "@/repositories/failed_parse_repository";
@@ -37,6 +46,7 @@ import { clearTransactions } from "@/repositories/transaction_repository";
 import { clearTransactionSourceSms } from "@/repositories/transaction_source_sms_repository";
 import {
   type SmsIngestionPorts,
+  syncMissedBankSmsSinceLastCatchup,
   syncTodayBankSms,
 } from "@/services/sms_service";
 import {
@@ -44,11 +54,16 @@ import {
   getTransactionCounterparty,
   isCreditTransaction,
 } from "@/utils/account_detail_selectors";
+import { recordDiagnostic } from "@/utils/device_diagnostics";
 import {
   formatCompactCurrencyDelta,
   formatCurrency,
   getBankShortLabel,
 } from "@/utils/formatters";
+import { openAppSystemSettings, runUiAction } from "@/utils/ui_action_outcome";
+import SignOutButton from "../social-auth-buttons/sign-out-button";
+
+const HOME_TODAY_PREVIEW_LIMIT = 20;
 
 export interface HomeDashboardProps {
   readonly ports?: SmsIngestionPorts;
@@ -57,8 +72,20 @@ export interface HomeDashboardProps {
 export const HomeDashboard = observer(function HomeDashboard({
   ports,
 }: HomeDashboardProps) {
+  const claims = authState$.claims.get();
+  const meta = (claims?.user_metadata ?? {}) as Record<string, unknown>;
+
+  const displayName =
+    (meta.full_name as string | undefined) ??
+    (meta.name as string | undefined) ??
+    (claims?.email as string | undefined) ??
+    "Owner";
+  const email = (claims?.email as string | undefined) ?? "Owner";
+  const initial = displayName.trim().charAt(0).toUpperCase() || "O";
+
   const theme = useTheme();
   const accounts = accountList$.get();
+  const businessAccounts = businessAccountList$.get();
   const todayTransactions = todayTransactions$.get();
   const overview = accountsOverviewSummary$.get();
   const dashboardMetrics = homeDashboardMetrics$.get();
@@ -78,6 +105,25 @@ export const HomeDashboard = observer(function HomeDashboard({
   const hasAddedBankAccounts = accounts.some(
     (account) => account.bank_id !== CASH_CONSTANTS.BANK_ID,
   );
+  const hasAddedBusinessBankAccounts = businessAccounts.some(
+    (account) => account.bank_id !== CASH_CONSTANTS.BANK_ID,
+  );
+
+  useEffect(() => {
+    if (!hasAddedBusinessBankAccounts) return;
+    void syncMissedBankSmsSinceLastCatchup(ports ? { ports } : undefined).catch(
+      (err: unknown) => {
+        recordDiagnostic({
+          category: "sms_ingestion",
+          severity: "warn",
+          code: "HOME_CATCHUP_SYNC_FAILED",
+          error: err,
+        });
+      },
+    );
+  }, [ports, hasAddedBusinessBankAccounts]);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [refreshPermissionDenied, setRefreshPermissionDenied] = useState(false);
 
   const totalBalance = overview.totalBalance;
 
@@ -88,10 +134,46 @@ export const HomeDashboard = observer(function HomeDashboard({
   const handleRefreshTodaySms = async () => {
     if (isRefreshingToday) return;
     setIsRefreshingToday(true);
+    setRefreshError(null);
+    setRefreshPermissionDenied(false);
     try {
-      await syncTodayBankSms(ports ? { ports } : undefined);
+      const outcome = await runUiAction({
+        fn: () => syncTodayBankSms(ports ? { ports } : undefined),
+        category: "sms_ingestion",
+        code: "HOME_TODAY_SMS_SYNC_FAILED",
+        fallbackMessage: "Could not sync today's bank SMS messages.",
+        checkResult: (outcome) => {
+          if (outcome.permissionDenied) {
+            return {
+              errorMessage:
+                outcome.errorMessage ??
+                "SMS permission is required to read bank messages.",
+              permissionDenied: true,
+            };
+          }
+          if (outcome.errors > 0 || outcome.errorMessage) {
+            return {
+              errorMessage:
+                outcome.errorMessage ??
+                "Could not sync today's bank SMS messages.",
+            };
+          }
+          return null;
+        },
+      });
+      if (!outcome.ok) {
+        setRefreshError(outcome.errorMessage);
+        setRefreshPermissionDenied(Boolean(outcome.permissionDenied));
+      }
     } finally {
       setIsRefreshingToday(false);
+    }
+  };
+
+  const handleOpenSystemSettings = async () => {
+    const outcome = await openAppSystemSettings();
+    if (!outcome.ok) {
+      setRefreshError(outcome.errorMessage);
     }
   };
 
@@ -106,12 +188,40 @@ export const HomeDashboard = observer(function HomeDashboard({
   };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background.val }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background?.val }}>
       <ScrollView
         flex={1}
         bg="background"
         contentContainerStyle={{ padding: 16, gap: 16 }}
       >
+        {/* Auth Components */}
+        <XStack justify="space-between" items="center">
+          <YStack gap="2">
+            <Text color="color" fontSize={16} fontWeight="700">
+              Welcome!
+            </Text>
+            <Text color="color">{displayName}</Text>
+            <Text color="color">{email}</Text>
+          </YStack>
+          <View
+            rounded="full"
+            overflow="hidden"
+            items="center"
+            justify="center"
+            w={40}
+            h={40}
+            bg="background-hover"
+            borderColor="border-color"
+            borderWidth={1}
+          >
+            <Text color="color">{initial}</Text>
+          </View>
+        </XStack>
+        <SignOutButton />
+        {/* Auth Components */}
+
+        <UnassignedTransactionsBanner />
+
         {hasAddedBankAccounts ? (
           <TotalBalanceCard
             totalBalance={totalBalance}
@@ -120,19 +230,19 @@ export const HomeDashboard = observer(function HomeDashboard({
             footer={
               <XStack gap={16}>
                 <YStack flex={1} gap={4}>
-                  <Text color="textSecondary" fontSize={12}>
+                  <Text color="placeholder-color" fontSize={12}>
                     Today
                   </Text>
                   <XStack items="center" gap={6}>
-                    <Text color="income" fontSize={13} fontWeight="700">
+                    <Text color="green-500" fontSize={13} fontWeight="700">
                       {showBalance
                         ? `+ ${formatCompactCurrencyDelta(dashboardMetrics.todayCashFlowTotals.income)}`
                         : "+ ***"}
                     </Text>
-                    <Text color="textMuted" fontSize={13}>
+                    <Text color="placeholder-color" fontSize={13}>
                       |
                     </Text>
-                    <Text color="expense" fontSize={13} fontWeight="700">
+                    <Text color="red" fontSize={13} fontWeight="700">
                       {showBalance
                         ? `- ${formatCompactCurrencyDelta(dashboardMetrics.todayCashFlowTotals.expense)}`
                         : "- ***"}
@@ -141,19 +251,19 @@ export const HomeDashboard = observer(function HomeDashboard({
                 </YStack>
 
                 <YStack flex={1} gap={4}>
-                  <Text color="textSecondary" fontSize={12}>
+                  <Text color="placeholder-color" fontSize={12}>
                     This week
                   </Text>
                   <XStack items="center" gap={6}>
-                    <Text color="income" fontSize={13} fontWeight="700">
+                    <Text color="green-500" fontSize={13} fontWeight="700">
                       {showBalance
                         ? `+ ${formatCompactCurrencyDelta(dashboardMetrics.weekCashFlowTotals.income)}`
                         : "+ ***"}
                     </Text>
-                    <Text color="textMuted" fontSize={13}>
+                    <Text color="placeholder-color" fontSize={13}>
                       |
                     </Text>
-                    <Text color="expense" fontSize={13} fontWeight="700">
+                    <Text color="red" fontSize={13} fontWeight="700">
                       {showBalance
                         ? `- ${formatCompactCurrencyDelta(dashboardMetrics.weekCashFlowTotals.expense)}`
                         : "- ***"}
@@ -165,8 +275,8 @@ export const HomeDashboard = observer(function HomeDashboard({
           />
         ) : (
           <Card
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             p={16}
             rounded={12}
@@ -174,7 +284,7 @@ export const HomeDashboard = observer(function HomeDashboard({
             onPress={handleOpenAccounts}
           >
             <Text
-              color="textSecondary"
+              color="placeholder-color"
               fontSize={12}
               letterSpacing={1.1}
               fontWeight="600"
@@ -189,7 +299,7 @@ export const HomeDashboard = observer(function HomeDashboard({
             >
               No bank accounts added yet.
             </Text>
-            <Paragraph color="textSecondary" fontSize={14}>
+            <Paragraph color="placeholder-color" fontSize={14}>
               Tap this card to open Accounts and add your bank accounts.
             </Paragraph>
             <Pressable
@@ -218,8 +328,8 @@ export const HomeDashboard = observer(function HomeDashboard({
               style={{ flex: 1 }}
             >
               <Card
-                bg="surface"
-                borderColor="borderColor"
+                bg="background-hover"
+                borderColor="border-color"
                 borderWidth={1}
                 py={14}
                 px={12}
@@ -235,7 +345,7 @@ export const HomeDashboard = observer(function HomeDashboard({
                       web: "upload",
                     }}
                     size={18}
-                    tintColor={theme.expense.val}
+                    tintColor=""
                   />
                   <Text color="color" fontSize={15} fontWeight="600">
                     Expense
@@ -251,8 +361,8 @@ export const HomeDashboard = observer(function HomeDashboard({
               style={{ flex: 1 }}
             >
               <Card
-                bg="surface"
-                borderColor="borderColor"
+                bg="background-hover"
+                borderColor="border-color"
                 borderWidth={1}
                 py={14}
                 px={12}
@@ -268,7 +378,7 @@ export const HomeDashboard = observer(function HomeDashboard({
                       web: "download",
                     }}
                     size={18}
-                    tintColor={theme.income.val}
+                    tintColor={theme["green-500"]?.val}
                   />
                   <Text color="color" fontSize={15} fontWeight="600">
                     Income
@@ -290,7 +400,11 @@ export const HomeDashboard = observer(function HomeDashboard({
                   accessibilityRole="button"
                   onPress={() => router.push("/money")}
                 >
-                  <Text color="textSecondary" fontSize={13} fontWeight="600">
+                  <Text
+                    color="placeholder-color"
+                    fontSize={13}
+                    fontWeight="600"
+                  >
                     See all
                   </Text>
                 </Pressable>
@@ -304,8 +418,8 @@ export const HomeDashboard = observer(function HomeDashboard({
                     w={34}
                     h={34}
                     rounded={8}
-                    bg="surface"
-                    borderColor="borderColor"
+                    bg="background-hover"
+                    borderColor="border-color"
                     borderWidth={1}
                     items="center"
                     justify="center"
@@ -317,7 +431,7 @@ export const HomeDashboard = observer(function HomeDashboard({
                         web: "refresh",
                       }}
                       size={16}
-                      tintColor={theme.color.val}
+                      tintColor={theme.color?.val}
                     />
                   </YStack>
                 </Pressable>
@@ -325,10 +439,57 @@ export const HomeDashboard = observer(function HomeDashboard({
             ) : null}
           </XStack>
 
+          {refreshError ? (
+            <Card
+              bg="background-hover"
+              borderColor="border-color"
+              borderWidth={1}
+              p={12}
+              rounded={12}
+              testID="home-refresh-sms-error"
+            >
+              <XStack items="center" justify="space-between" gap={8}>
+                <Text color="orange" fontSize={12} fontWeight="600" flex={1}>
+                  {refreshError}
+                </Text>
+                <XStack items="center" gap={10}>
+                  {refreshPermissionDenied ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Open device settings for SMS permission"
+                      onPress={() => void handleOpenSystemSettings()}
+                      testID="home-open-settings-button"
+                    >
+                      <Text color="color" fontSize={12} fontWeight="700">
+                        Open Settings
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Dismiss SMS refresh error"
+                    onPress={() => {
+                      setRefreshError(null);
+                      setRefreshPermissionDenied(false);
+                    }}
+                  >
+                    <Text
+                      color="placeholder-color"
+                      fontSize={12}
+                      fontWeight="600"
+                    >
+                      Dismiss
+                    </Text>
+                  </Pressable>
+                </XStack>
+              </XStack>
+            </Card>
+          ) : null}
+
           {todayTransactions.length === 0 ? (
             <Card
-              bg="surface"
-              borderColor="borderColor"
+              bg="background-hover"
+              borderColor="border-color"
               borderWidth={1}
               p={20}
               rounded={12}
@@ -338,71 +499,96 @@ export const HomeDashboard = observer(function HomeDashboard({
               <Text color="color" fontSize={15} fontWeight="600">
                 No transactions today
               </Text>
-              <Text color="textSecondary" fontSize={13} text="center">
+              <Text color="placeholder-color" fontSize={13} text="center">
                 New transactions will appear here as they come in.
               </Text>
             </Card>
           ) : (
             <YStack gap={8}>
-              {todayTransactions.map((tx) => {
-                const isCredit = isCreditTransaction(tx);
-                const counterparty = getTransactionCounterparty(tx);
-                const effectiveDate = getEffectiveTransactionDate(tx);
-                const timeLabel = effectiveDate
-                  ? effectiveDate.toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })
-                  : "";
+              {todayTransactions
+                .slice(0, HOME_TODAY_PREVIEW_LIMIT)
+                .map((tx) => {
+                  const isCredit = isCreditTransaction(tx);
+                  const counterparty = getTransactionCounterparty(tx);
+                  const effectiveDate = getEffectiveTransactionDate(tx);
+                  const timeLabel = effectiveDate
+                    ? effectiveDate.toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })
+                    : "";
 
-                return (
-                  <Pressable
-                    key={tx.id}
-                    onPress={() => setDetailsTransactionId(tx.id)}
-                  >
-                    <Card
-                      bg="surface"
-                      borderColor="borderColor"
-                      borderWidth={1}
-                      p={12}
-                      rounded={12}
-                      gap={4}
+                  return (
+                    <Pressable
+                      key={tx.id}
+                      onPress={() => setDetailsTransactionId(tx.id)}
                     >
-                      <XStack justify="space-between" items="center" gap={8}>
-                        <Text
-                          color="textSecondary"
-                          fontSize={12}
-                          fontWeight="600"
-                        >
-                          {getBankShortLabel(tx.bank_id)}
-                        </Text>
-                        <Text color="textSecondary" fontSize={12}>
-                          {timeLabel}
-                        </Text>
-                      </XStack>
-                      <XStack justify="space-between" items="center" gap={8}>
-                        <Text
-                          color="color"
-                          fontSize={14}
-                          fontWeight="600"
-                          flex={1}
-                        >
-                          {counterparty}
-                        </Text>
-                        <Text
-                          color={isCredit ? "income" : "expense"}
-                          fontSize={14}
-                          fontWeight="700"
-                        >
-                          {showBalance
-                            ? `${isCredit ? "+" : "-"} ${formatCurrency(Math.abs(tx.amount ?? 0))}`
-                            : `${isCredit ? "+" : "-"} ETB ***`}
-                        </Text>
-                      </XStack>
-                    </Card>
-                  </Pressable>
-                );
-              })}
+                      <Card
+                        bg="background-hover"
+                        borderColor="border-color"
+                        borderWidth={1}
+                        p={12}
+                        rounded={12}
+                        gap={4}
+                      >
+                        <XStack justify="space-between" items="center" gap={8}>
+                          <Text
+                            color="placeholder-color"
+                            fontSize={12}
+                            fontWeight="600"
+                          >
+                            {getBankShortLabel(tx.bank_id)}
+                          </Text>
+                          <Text color="placeholder-color" fontSize={12}>
+                            {timeLabel}
+                          </Text>
+                        </XStack>
+                        <XStack justify="space-between" items="center" gap={8}>
+                          <Text
+                            color="color"
+                            fontSize={14}
+                            fontWeight="600"
+                            flex={1}
+                          >
+                            {counterparty}
+                          </Text>
+                          <Text
+                            color={isCredit ? "green-500" : "red"}
+                            fontSize={14}
+                            fontWeight="700"
+                          >
+                            {showBalance
+                              ? `${isCredit ? "+" : "-"} ${formatCurrency(Math.abs(tx.amount ?? 0))}`
+                              : `${isCredit ? "+" : "-"} ETB ***`}
+                          </Text>
+                        </XStack>
+                      </Card>
+                    </Pressable>
+                  );
+                })}
+              {todayTransactions.length > HOME_TODAY_PREVIEW_LIMIT ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => router.push("/money")}
+                >
+                  <Card
+                    bg="background-hover"
+                    borderColor="border-color"
+                    borderWidth={1}
+                    p={10}
+                    rounded={12}
+                    items="center"
+                  >
+                    <Text
+                      color="placeholder-color"
+                      fontSize={12}
+                      fontWeight="600"
+                    >
+                      {`View all ${todayTransactions.length} transactions`}
+                    </Text>
+                  </Card>
+                </Pressable>
+              ) : null}
             </YStack>
           )}
         </YStack>
@@ -417,10 +603,10 @@ export const HomeDashboard = observer(function HomeDashboard({
 
         {__DEV__ && (
           <Button
-            bg="surface"
-            borderColor="expense"
+            bg="background-hover"
+            borderColor="red"
             borderWidth={1}
-            color="expense"
+            color="red"
             fontWeight="700"
             onPress={handleClearMmkvData}
           >

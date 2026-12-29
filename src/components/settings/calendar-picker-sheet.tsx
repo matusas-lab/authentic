@@ -57,13 +57,13 @@ export function CalendarPickerSheet({
       snapPointsMode="fit"
       dismissOnSnapToBottom
     >
-      <Sheet.Overlay bg="sheetOverlay" />
-      <Sheet.Handle bg="borderColor" />
+      <Sheet.Overlay bg="background" />
+      <Sheet.Handle bg="border-color" />
       <Sheet.Container
-        bg="sheetSurface"
+        bg="background-hover"
         borderTopLeftRadius={20}
         borderTopRightRadius={20}
-        borderColor="borderColor"
+        borderColor="border-color"
         borderWidth={1}
       >
         <YStack p="5" gap="4">
@@ -93,9 +93,9 @@ export function CalendarPickerSheet({
                     <YStack
                       w="5"
                       h="5"
-                      rounded="pill"
+                      rounded={999}
                       borderWidth={2}
-                      borderColor={checked ? "ctaLight" : "textSecondary"}
+                      borderColor={checked ? "accent-background" : "placeholder-color"}
                       items="center"
                       justify="center"
                     >
@@ -103,8 +103,8 @@ export function CalendarPickerSheet({
                         <YStack
                           w="2.5"
                           h="2.5"
-                          rounded="pill"
-                          bg="ctaLight"
+                          rounded={999}
+                          bg="accent-background"
                         />
                       ) : null}
                     </YStack>
@@ -122,7 +122,7 @@ export function CalendarPickerSheet({
             })}
           </YStack>
 
-          <Text fontFamily="body" color="textSecondary" fontSize="2">
+          <Text fontFamily="body" color="placeholder-color" fontSize="2">
             Preview: {todayPreview}
           </Text>
 
@@ -130,10 +130,10 @@ export function CalendarPickerSheet({
             <Button
               flex={1}
               bg="transparent"
-              borderColor="borderColor"
+              borderColor="border-color"
               borderWidth={1}
               rounded="4"
-              color="textSecondary"
+              color="placeholder-color"
               fontFamily="body"
               fontSize="4"
               fontWeight="600"
@@ -144,9 +144,9 @@ export function CalendarPickerSheet({
             </Button>
             <Button
               flex={1}
-              bg="ctaLight"
+              bg="accent-background"
               rounded="4"
-              color="ctaLightText"
+              color="accent-color"
               fontFamily="body"
               fontSize="4"
               fontWeight="700"

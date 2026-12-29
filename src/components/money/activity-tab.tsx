@@ -1,15 +1,16 @@
 import { observer } from "@legendapp/state/react";
 import { SymbolView } from "expo-symbols";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable } from "react-native";
+import { FlatList, Pressable } from "react-native";
 import {
   Button,
   Card,
   Input,
-  ScrollView,
   Text,
   XStack,
-  YStack, useTheme } from "tamagui";
+  YStack,
+  useTheme,
+} from "tamagui";
 
 import { CategorizeTransactionSheet } from "@/components/accounts/categorize-transaction-sheet";
 import type { Transaction } from "@/models/transaction";
@@ -19,6 +20,8 @@ import { categoryList$, categoryProvider$ } from "@/providers/category_provider"
 import { transactionList$ } from "@/providers/transaction_provider";
 import { ensureDefaultCategories } from "@/repositories/category_repository";
 import {
+  type LedgerListRow,
+  flattenDateGroupsForList,
   getEffectiveTransactionDate,
   getTransactionCounterparty,
   isCreditTransaction,
@@ -26,8 +29,9 @@ import {
 import {
   ACTIVITY_PAGE_SIZE,
   type ActivityTransactionsFilter,
-  computeActivityLedgerSnapshot,
   DEFAULT_ACTIVITY_FILTER,
+  buildVisiblePageNumbers,
+  computeActivityLedgerSnapshot,
 } from "@/utils/activity_selectors";
 import { formatTimeHHMM } from "@/utils/date_formatter";
 import {
@@ -35,6 +39,8 @@ import {
   formatCurrency,
   getBankShortLabel,
 } from "@/utils/formatters";
+import { selfTransferLabelByReference$ } from "@/providers/transaction_selectors";
+import { isSelfTransferTransaction } from "@/utils/self_transfer_utils";
 import { transactionDebitOutflow } from "@/utils/transaction_amounts";
 import { FilterTransactionsSheet } from "./filter-transactions-sheet";
 import { TransactionDetailsSheet } from "./transaction-details-sheet";
@@ -43,6 +49,7 @@ export const ActivityTab = observer(function ActivityTab() {
   const theme = useTheme();
   const allTransactions = transactionList$.get();
   const allAccounts = accountList$.get();
+  const selfTransferLabelByReference = selfTransferLabelByReference$.get();
   const categories = categoryList$.get();
   const categoriesById = categoryProvider$.byId.get();
   const calendarMode = calendarMode$.get();
@@ -89,8 +96,22 @@ export const ActivityTab = observer(function ActivityTab() {
         page,
         ACTIVITY_PAGE_SIZE,
         calendarMode,
+        { selfTransferLabelByReference, categoriesById },
       ),
-    [allTransactions, allAccounts, filter, page, calendarMode],
+    [
+      allTransactions,
+      allAccounts,
+      filter,
+      page,
+      calendarMode,
+      selfTransferLabelByReference,
+      categoriesById,
+    ],
+  );
+
+  const ledgerRows = useMemo(
+    () => flattenDateGroupsForList(snapshot.dateGroups),
+    [snapshot.dateGroups],
   );
 
   const handleSearchChange = (text: string) => {
@@ -103,13 +124,10 @@ export const ActivityTab = observer(function ActivityTab() {
     setPage(1);
   };
 
-  const pageNumbers = useMemo(() => {
-    const pages: number[] = [];
-    for (let i = 1; i <= snapshot.totalPages; i += 1) {
-      pages.push(i);
-    }
-    return pages;
-  }, [snapshot.totalPages]);
+  const pageTokens = useMemo(
+    () => buildVisiblePageNumbers(snapshot.page, snapshot.totalPages),
+    [snapshot.page, snapshot.totalPages],
+  );
 
   return (
     <YStack flex={1} gap={12}>
@@ -120,21 +138,21 @@ export const ActivityTab = observer(function ActivityTab() {
           value={filter.searchTerm}
           onChangeText={handleSearchChange}
           placeholder="Search Transactions"
-          placeholderTextColor={theme.textSecondary.val as never}
-          bg="surface"
-          borderColor="borderColor"
+          placeholderTextColor={theme["placeholder-color"]?.val as never}
+          bg="background-hover"
+          borderColor="border-color"
           color="color"
         />
         <Button
           bg={
             snapshot.activeFilterCount > 0
-              ? "ctaLight"
-              : "surface"
+              ? "accent-background"
+              : "background-hover"
           }
           borderColor={
             snapshot.activeFilterCount > 0
-              ? "ctaLight"
-              : "borderColor"
+              ? "accent-background"
+              : "border-color"
           }
           borderWidth={1}
           accessibilityLabel="Open filter transactions"
@@ -149,14 +167,14 @@ export const ActivityTab = observer(function ActivityTab() {
               size={18}
               tintColor={
                 snapshot.activeFilterCount > 0
-                  ? theme.ctaLightText.val
-                  : theme.color.val
+                  ? theme["accent-color"]?.val
+                  : theme.color?.val
               }
             />
           }
         >
           {snapshot.activeFilterCount > 0 ? (
-            <Text color="ctaLightText" fontWeight="700">
+            <Text color="accent-color" fontWeight="700">
               {snapshot.activeFilterCount}
             </Text>
           ) : null}
@@ -166,175 +184,149 @@ export const ActivityTab = observer(function ActivityTab() {
       {/* Summary metrics bar */}
       <XStack items="center" justify="space-between" flexWrap="wrap" gap={8}>
         <XStack gap={12} items="center">
-          <Text color="expense" fontSize={13} fontWeight="700">
+          <Text color="red" fontSize={13} fontWeight="700">
             Expenses -ETB {formatCompactCurrencyDelta(snapshot.totalExpenses)}
           </Text>
-          <Text color="income" fontSize={13} fontWeight="700">
+          <Text color="green-500" fontSize={13} fontWeight="700">
             Income +ETB {formatCompactCurrencyDelta(snapshot.totalIncome)}
           </Text>
         </XStack>
-        <Text color="textSecondary" fontSize={12}>
+        <Text color="placeholder-color" fontSize={12}>
           {snapshot.count} {snapshot.count === 1 ? "transaction" : "transactions"}
         </Text>
       </XStack>
 
-      {/* Paginated date-grouped ledger */}
-      <ScrollView flex={1} showsVerticalScrollIndicator={false}>
-        {snapshot.dateGroups.length === 0 ? (
+      {/* Windowed date-grouped ledger */}
+      <FlatList<LedgerListRow>
+        style={{ flex: 1 }}
+        data={ledgerRows}
+        keyExtractor={(row) => row.key}
+        showsVerticalScrollIndicator={false}
+        initialNumToRender={12}
+        maxToRenderPerBatch={10}
+        windowSize={5}
+        removeClippedSubviews
+        contentContainerStyle={{ gap: 8, paddingBottom: 12 }}
+        ListEmptyComponent={
           <Card
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             p={20}
             gap={6}
             items="center"
           >
-            <Text
-              color="color"
-              fontSize={16}
-              fontWeight="700"
-            >
+            <Text color="color" fontSize={16} fontWeight="700">
               No transactions found
             </Text>
-            <Text
-              color="textSecondary"
-              fontSize={13}
-              text="center"
-            >
+            <Text color="placeholder-color" fontSize={13} text="center">
               Try adjusting your search or filter criteria.
             </Text>
           </Card>
-        ) : (
-          <YStack gap={14} pb={12}>
-            {snapshot.dateGroups.map((group) => (
-              <YStack key={group.dateKey} gap={8}>
-                <Text
-                  color="textSecondary"
-                  fontSize={12}
-                  fontWeight="700"
-                  letterSpacing={0.5}
-                >
-                  {group.label}
-                </Text>
-                {group.items.map((tx) => {
-                  const isCredit = isCreditTransaction(tx);
-                  const isSelfTransfer = tx.flow_type === "INTERNAL_TRANSFER";
-                  const amountValue = isCredit
-                    ? Math.abs(tx.amount)
-                    : transactionDebitOutflow(tx);
-                  const amountText = `${isCredit ? "+" : "-"} ${formatCurrency(amountValue)}`;
-                  const amountColor = isCredit
-                    ? "income"
-                    : "expense";
-                  const counterparty = getTransactionCounterparty(tx);
-                  const txTime = formatTimeHHMM(
-                    getEffectiveTransactionDate(tx),
-                  );
-                  const category = tx.category_id
-                    ? categoriesById[tx.category_id]
-                    : undefined;
+        }
+        renderItem={({ item }) => {
+          if (item.kind === "header") {
+            return (
+              <Text
+                color="placeholder-color"
+                fontSize={12}
+                fontWeight="700"
+                letterSpacing={0.5}
+                pt={6}
+              >
+                {item.label}
+              </Text>
+            );
+          }
 
-                  return (
-                    <Pressable
-                      key={tx.id}
-                      onPress={() => setDetailsTransactionId(tx.id)}
-                    >
-                      <Card
-                        bg="surface"
-                        borderColor="borderColor"
+          const tx = item.transaction;
+          const isCredit = isCreditTransaction(tx);
+          const isSelfTransfer = isSelfTransferTransaction(tx, {
+            selfTransferLabelByReference,
+            categoriesById,
+          });
+          const amountValue = isCredit
+            ? Math.abs(tx.amount)
+            : transactionDebitOutflow(tx);
+          const amountText = `${isCredit ? "+" : "-"} ${formatCurrency(amountValue)}`;
+          const amountColor = isCredit ? "green-500" : "red";
+          const counterparty = getTransactionCounterparty(tx);
+          const txTime = formatTimeHHMM(getEffectiveTransactionDate(tx));
+          const category = tx.category_id
+            ? categoriesById[tx.category_id]
+            : undefined;
+
+          return (
+            <Pressable onPress={() => setDetailsTransactionId(tx.id)}>
+              <Card
+                bg="background-hover"
+                borderColor="border-color"
+                borderWidth={1}
+                p={14}
+                gap={6}
+              >
+                <XStack items="center" justify="space-between" gap={10}>
+                  <YStack gap={6} flex={1}>
+                    <Text color="color" fontSize={14} fontWeight="700">
+                      {getBankShortLabel(tx.bank_id)}
+                    </Text>
+                    {isSelfTransfer ? (
+                      <XStack
+                        self="flex-start"
+                        px={10}
+                        py={4}
+                        rounded={999}
+                        bg="background"
+                        borderColor="border-color"
                         borderWidth={1}
-                        p={14}
-                        gap={6}
                       >
-                        <XStack
-                          items="center"
-                          justify="space-between"
-                          gap={10}
-                        >
-                          <YStack gap={6} flex={1}>
-                            <Text
-                              color="color"
-                              fontSize={14}
-                              fontWeight="700"
-                            >
-                              {getBankShortLabel(tx.bank_id)}
-                            </Text>
-                            {isSelfTransfer ? (
-                              <XStack
-                                self="flex-start"
-                                px={10}
-                                py={4}
-                                rounded={999}
-                                bg="background"
-                                borderColor="borderColor"
-                                borderWidth={1}
-                              >
-                                <Text
-                                  color="textSecondary"
-                                  fontSize={11}
-                                  fontWeight="600"
-                                >
-                                  Self
-                                </Text>
-                              </XStack>
-                            ) : (
-                              <Button
-                                size="sm"
-                                self="flex-start"
-                                bg="transparent"
-                                borderColor="borderColor"
-                                borderWidth={1}
-                                rounded={999}
-                                onPress={(e) => {
-                                  e.stopPropagation?.();
-                                  setCategorizeTarget(tx);
-                                }}
-                              >
-                                <Text
-                                  color="color"
-                                  fontSize={11}
-                                  fontWeight="600"
-                                >
-                                  {category ? category.name : "Categorize"}
-                                </Text>
-                              </Button>
-                            )}
-                          </YStack>
+                        <Text color="placeholder-color" fontSize={11} fontWeight="600">
+                          Self
+                        </Text>
+                      </XStack>
+                    ) : (
+                      <Button
+                        size="sm"
+                        self="flex-start"
+                        bg="transparent"
+                        borderColor="border-color"
+                        borderWidth={1}
+                        rounded={999}
+                        onPress={(e) => {
+                          e.stopPropagation?.();
+                          setCategorizeTarget(tx);
+                        }}
+                      >
+                        <Text color="color" fontSize={11} fontWeight="600">
+                          {category ? category.name : "Categorize"}
+                        </Text>
+                      </Button>
+                    )}
+                  </YStack>
 
-                          <YStack items="flex-end" gap={4} shrink={1}>
-                            <Text
-                              color={amountColor}
-                              fontSize={14}
-                              fontWeight="800"
-                            >
-                              {amountText}
-                            </Text>
-                            <Text
-                              color="textSecondary"
-                              fontSize={12}
-                              numberOfLines={1}
-                            >
-                              {counterparty}
-                            </Text>
-                            {txTime ? (
-                              <Text
-                                color="textMuted"
-                                fontSize={11}
-                              >
-                                {txTime}
-                              </Text>
-                            ) : null}
-                          </YStack>
-                        </XStack>
-                      </Card>
-                    </Pressable>
-                  );
-                })}
-              </YStack>
-            ))}
-          </YStack>
-        )}
-      </ScrollView>
+                  <YStack items="flex-end" gap={4} shrink={1}>
+                    <Text color={amountColor} fontSize={14} fontWeight="800">
+                      {amountText}
+                    </Text>
+                    <Text
+                      color="placeholder-color"
+                      fontSize={12}
+                      numberOfLines={1}
+                    >
+                      {counterparty}
+                    </Text>
+                    {txTime ? (
+                      <Text color="placeholder-color" fontSize={11}>
+                        {txTime}
+                      </Text>
+                    ) : null}
+                  </YStack>
+                </XStack>
+              </Card>
+            </Pressable>
+          );
+        }}
+      />
 
       {/* Pagination bar */}
       {snapshot.totalPages > 1 ? (
@@ -347,8 +339,8 @@ export const ActivityTab = observer(function ActivityTab() {
         >
           <Button
             size="sm"
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             disabled={snapshot.page <= 1}
             opacity={snapshot.page <= 1 ? 0.4 : 1}
@@ -360,29 +352,35 @@ export const ActivityTab = observer(function ActivityTab() {
             </Text>
           </Button>
 
-          {pageNumbers.map((pageNum) => {
-            const active = pageNum === snapshot.page;
+          {pageTokens.map((token, idx) => {
+            if (token === "ellipsis") {
+              return (
+                <Text
+                  key={`ellipsis-${idx}`}
+                  color="placeholder-color"
+                  fontSize={12}
+                  px={4}
+                >
+                  ...
+                </Text>
+              );
+            }
+            const active = token === snapshot.page;
             return (
               <Button
-                key={pageNum}
+                key={token}
                 size="sm"
-                bg={active ? "ctaLight" : "surface"}
-                borderColor={
-                  active ? "ctaLight" : "borderColor"
-                }
+                bg={active ? "accent-background" : "background-hover"}
+                borderColor={active ? "accent-background" : "border-color"}
                 borderWidth={1}
-                accessibilityLabel={`Page ${pageNum}`}
-                onPress={() => setPage(pageNum)}
+                accessibilityLabel={`Page ${token}`}
+                onPress={() => setPage(token)}
               >
                 <Text
-                  color={
-                    active
-                      ? "ctaLightText"
-                      : "color"
-                  }
+                  color={active ? "accent-color" : "color"}
                   fontWeight="700"
                 >
-                  {pageNum}
+                  {token}
                 </Text>
               </Button>
             );
@@ -390,8 +388,8 @@ export const ActivityTab = observer(function ActivityTab() {
 
           <Button
             size="sm"
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             disabled={snapshot.page >= snapshot.totalPages}
             opacity={snapshot.page >= snapshot.totalPages ? 0.4 : 1}

@@ -32,11 +32,11 @@ export default function MoneyScreen({ ports }: MoneyScreenProps = {}) {
       : requestedTab;
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background.val }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background?.val }}>
       <YStack flex={1} bg="background" p={16} gap={16}>
           <XStack
             borderBottomWidth={1}
-            borderBottomColor="borderColor"
+            borderBottomColor="border-color"
           >
             {(
               [
@@ -59,14 +59,14 @@ export default function MoneyScreen({ ports }: MoneyScreenProps = {}) {
                     paddingVertical: 12,
                     borderBottomWidth: 2,
                     borderBottomColor: selected
-                      ? theme.color.val
+                      ? theme.color?.val
                       : "transparent",
                   }}
                 >
                   <Text
                     fontSize={15}
                     fontWeight={selected ? "700" : "500"}
-                    color={selected ? "color" : "textSecondary"}
+                    color={selected ? "color" : "placeholder-color"}
                   >
                     {item.label}
                   </Text>

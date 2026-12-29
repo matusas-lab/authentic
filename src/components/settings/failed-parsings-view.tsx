@@ -1,23 +1,11 @@
 import { observer } from "@legendapp/state/react";
 import { SymbolView } from "expo-symbols";
 import { useState } from "react";
-import { Pressable } from "react-native";
+import { FlatList, Pressable, Share } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import {
-  Button,
-  Card,
-  Input,
-  ScrollView,
-  Text,
-  XStack,
-  YStack,
-  useTheme,
-} from "tamagui";
+import { Button, Card, Input, Text, XStack, YStack, useTheme } from "tamagui";
 
-import {
-  activeBusiness$,
-  calendarMode$,
-} from "@/providers/business_provider";
+import { activeBusiness$, calendarMode$ } from "@/providers/business_provider";
 import {
   type FailedParseEntry,
   failedParseList$,
@@ -31,6 +19,11 @@ import {
   retrySingleFailedParse,
 } from "@/services/account_transaction_reparse_service";
 import { formatCalendarDateTime } from "@/utils/date_formatter";
+import {
+  formatDeviceLine,
+  getDeviceContextSummary,
+} from "@/utils/device_diagnostics";
+import { runUiAction } from "@/utils/ui_action_outcome";
 
 export interface FailedParsingsViewProps {
   readonly onBack: () => void;
@@ -59,7 +52,10 @@ export const FailedParsingsView = observer(function FailedParsingsView({
   const [retryingAll, setRetryingAll] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    readonly message: string;
+    readonly isError: boolean;
+  } | null>(null);
 
   const businessId = activeBusiness?.id;
   const scopedItems = allFailedParses.filter(
@@ -82,10 +78,25 @@ export const FailedParsingsView = observer(function FailedParsingsView({
     setRetryingAll(true);
     setFeedback(null);
     try {
-      const summary = await reparseFailedParses({ businessId });
-      setFeedback(
-        `Scanned ${summary.scannedFailedParses} • Resolved ${summary.resolvedFailedParses} • Imported ${summary.importedTransactions}`,
-      );
+      const outcome = await runUiAction({
+        fn: () => reparseFailedParses({ businessId }),
+        category: "sms_ingestion",
+        code: "FAILED_PARSINGS_RETRY_ALL_FAILED",
+        fallbackMessage: "Failed to retry unparsed SMS messages.",
+      });
+      if (!outcome.ok || !outcome.data) {
+        setFeedback({
+          message:
+            outcome.errorMessage ?? "Failed to retry unparsed SMS messages.",
+          isError: true,
+        });
+        return;
+      }
+      const summary = outcome.data;
+      setFeedback({
+        message: `Scanned ${summary.scannedFailedParses} • Resolved ${summary.resolvedFailedParses} • Imported ${summary.importedTransactions}`,
+        isError: false,
+      });
     } finally {
       setRetryingAll(false);
     }
@@ -96,35 +107,119 @@ export const FailedParsingsView = observer(function FailedParsingsView({
     setRetryingId(entry.client_id);
     setFeedback(null);
     try {
-      const result = await retrySingleFailedParse(entry);
+      const outcome = await runUiAction({
+        fn: () => retrySingleFailedParse(entry),
+        category: "sms_ingestion",
+        code: "FAILED_PARSING_RETRY_SINGLE_FAILED",
+        fallbackMessage: `Failed to retry message from ${entry.sender}.`,
+        context: { sender: entry.sender },
+      });
+      if (!outcome.ok || !outcome.data) {
+        setFeedback({
+          message:
+            outcome.errorMessage ??
+            `Failed to retry message from ${entry.sender}.`,
+          isError: true,
+        });
+        return;
+      }
+      const result = outcome.data;
       if (result.resolved) {
-        setFeedback(`Resolved message from ${entry.sender}`);
+        setFeedback({
+          message: `Resolved message from ${entry.sender}`,
+          isError: false,
+        });
       } else {
-        setFeedback(
-          result.reason
+        setFeedback({
+          message: result.reason
             ? `Still unparsed: ${result.reason}`
             : `Could not parse message from ${entry.sender}`,
-        );
+          isError: false,
+        });
       }
     } finally {
       setRetryingId(null);
     }
   };
 
-  const handleClearSingle = (entry: FailedParseEntry) => {
-    deleteFailedParse(entry.client_id);
-    setFeedback(`Cleared message from ${entry.sender}`);
+  const handleClearSingle = async (entry: FailedParseEntry) => {
+    const outcome = await runUiAction({
+      fn: () => deleteFailedParse(entry.client_id),
+      code: "FAILED_PARSING_CLEAR_SINGLE_FAILED",
+      fallbackMessage: `Could not clear message from ${entry.sender}.`,
+    });
+    if (!outcome.ok) {
+      setFeedback({
+        message: outcome.errorMessage ?? "Could not clear message.",
+        isError: true,
+      });
+      return;
+    }
+    setFeedback({
+      message: `Cleared message from ${entry.sender}`,
+      isError: false,
+    });
   };
 
-  const handleConfirmClearAll = () => {
-    deleteFailedParsesByIds(scopedItems.map((item) => item.client_id));
+  const handleConfirmClearAll = async () => {
+    const outcome = await runUiAction({
+      fn: () =>
+        deleteFailedParsesByIds(scopedItems.map((item) => item.client_id)),
+      code: "FAILED_PARSING_CLEAR_ALL_FAILED",
+      fallbackMessage: "Could not clear failed parsings.",
+    });
     setConfirmClearAll(false);
-    setFeedback("Cleared all failed parsings");
+    if (!outcome.ok) {
+      setFeedback({
+        message: outcome.errorMessage ?? "Could not clear failed parsings.",
+        isError: true,
+      });
+      return;
+    }
+    setFeedback({ message: "Cleared all failed parsings", isError: false });
+  };
+
+  const handleShareEntries = async (entries: readonly FailedParseEntry[]) => {
+    if (entries.length === 0) return;
+    const outcome = await runUiAction({
+      fn: () => {
+        const deviceLine = formatDeviceLine(getDeviceContextSummary());
+        const header = [
+          "Authentic Failed Bank SMS Sample",
+          `Device: ${deviceLine}`,
+          `Count: ${entries.length}`,
+        ];
+        const blocks = entries
+          .slice(0, 25)
+          .map((item, idx) =>
+            [
+              `--- #${idx + 1} ---`,
+              `Sender: ${item.sender}`,
+              `Received: ${item.received_at}`,
+              `Reason: ${item.reason ?? "Unknown parse error"}`,
+              `Parser: ${item.parser_version ?? "unknown"}`,
+              `Body: ${item.body}`,
+            ].join("\n"),
+          );
+        return Share.share({
+          title: "Authentic Failed Bank SMS",
+          message: [...header, "", ...blocks].join("\n"),
+        });
+      },
+      code: "FAILED_PARSING_SHARE_FAILED",
+      fallbackMessage: "Could not share failed SMS sample.",
+    });
+    if (!outcome.ok) {
+      setFeedback({
+        message: outcome.errorMessage ?? "Could not share failed SMS sample.",
+        isError: true,
+      });
+    }
   };
 
   return (
     <SafeAreaView
-      style={{ flex: 1, backgroundColor: theme.background.val }}
+      style={{ flex: 1, backgroundColor: theme.background?.val }}
       testID="failed-parsings-safe-area"
     >
       <YStack flex={1} bg="background">
@@ -133,7 +228,7 @@ export const FailedParsingsView = observer(function FailedParsingsView({
           gap="3"
           px="4"
           py="3"
-          borderBottomColor="borderColor"
+          borderBottomColor="border-color"
           borderBottomWidth={1}
         >
           <Pressable
@@ -146,8 +241,8 @@ export const FailedParsingsView = observer(function FailedParsingsView({
               w="9"
               h="9"
               rounded="3"
-              bg="surface"
-              borderColor="borderColor"
+              bg="background-hover"
+              borderColor="border-color"
               borderWidth={1}
               items="center"
               justify="center"
@@ -159,7 +254,7 @@ export const FailedParsingsView = observer(function FailedParsingsView({
                   web: "arrow_back",
                 }}
                 size={18}
-                tintColor={theme.color.val}
+                tintColor={theme.color?.val}
               />
             </XStack>
           </Pressable>
@@ -172,105 +267,138 @@ export const FailedParsingsView = observer(function FailedParsingsView({
             >
               Failed Parsings
             </Text>
-            <Text fontFamily="body" color="textSecondary" fontSize="2">
+            <Text fontFamily="body" color="placeholder-color" fontSize="2">
               {`${scopedItems.length} unparsed bank SMS ${scopedItems.length === 1 ? "message" : "messages"}`}
             </Text>
           </YStack>
         </XStack>
 
-        <ScrollView
-          flex={1}
+        <FlatList<FailedParseEntry>
+          style={{ flex: 1 }}
+          data={visibleItems}
+          keyExtractor={(entry) => entry.client_id}
+          showsVerticalScrollIndicator={false}
+          initialNumToRender={10}
+          maxToRenderPerBatch={8}
+          windowSize={5}
+          removeClippedSubviews
           contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 32 }}
-        >
-          <Input
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            placeholder="Search sender, message, or reason..."
-            bg="surface"
-            borderColor="borderColor"
-            borderWidth={1}
-            rounded="4"
-            color="color"
-            placeholderTextColor="textMuted"
-            testID="failed-parsings-search-input"
-          />
+          ListHeaderComponent={
+            <YStack gap="3">
+              <Input
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder="Search sender, message, or reason..."
+                bg="background-hover"
+                borderColor="border-color"
+                borderWidth={1}
+                rounded="4"
+                color="color"
+                placeholderTextColor="placeholder-color"
+                testID="failed-parsings-search-input"
+              />
 
-          {scopedItems.length > 0 ? (
-            <YStack gap="2">
-              <XStack gap="2">
-                <Button
-                  flex={1}
-                  bg="ctaLight"
-                  disabled={retryingAll || retryingId !== null}
-                  onPress={() => void handleRetryAll()}
-                  testID="failed-parsings-retry-all-button"
-                >
-                  <Text color="ctaLightText" fontWeight="700" fontSize="3">
-                    {retryingAll ? "Retrying..." : "Retry All"}
-                  </Text>
-                </Button>
-                {confirmClearAll ? (
-                  <XStack flex={1} gap="2">
+              {scopedItems.length > 0 ? (
+                <YStack gap="2">
+                  <XStack gap="2">
                     <Button
                       flex={1}
-                      bg="surface"
-                      borderColor="borderColor"
+                      bg="accent-background"
+                      disabled={retryingAll || retryingId !== null}
+                      onPress={() => void handleRetryAll()}
+                      testID="failed-parsings-retry-all-button"
+                    >
+                      <Text color="accent-color" fontWeight="700" fontSize="3">
+                        {retryingAll ? "Retrying..." : "Retry All"}
+                      </Text>
+                    </Button>
+                    <Button
+                      bg="background-hover"
+                      borderColor="border-color"
                       borderWidth={1}
-                      onPress={() => setConfirmClearAll(false)}
-                      testID="failed-parsings-cancel-clear-button"
+                      disabled={visibleItems.length === 0}
+                      onPress={() => void handleShareEntries(visibleItems)}
+                      testID="failed-parsings-share-all-button"
                     >
-                      <Text color="textSecondary" fontWeight="600" fontSize="3">
-                        Cancel
+                      <Text color="color" fontWeight="700" fontSize="3">
+                        Share
                       </Text>
                     </Button>
-                    <Button
-                      flex={1}
-                      bg="expense"
-                      onPress={handleConfirmClearAll}
-                      testID="failed-parsings-confirm-clear-button"
-                    >
-                      <Text color="expenseText" fontWeight="700" fontSize="3">
-                        Confirm
-                      </Text>
-                    </Button>
+                    {confirmClearAll ? (
+                      <XStack flex={1} gap="2">
+                        <Button
+                          flex={1}
+                          bg="background-hover"
+                          borderColor="border-color"
+                          borderWidth={1}
+                          onPress={() => setConfirmClearAll(false)}
+                          testID="failed-parsings-cancel-clear-button"
+                        >
+                          <Text
+                            color="placeholder-color"
+                            fontWeight="600"
+                            fontSize="3"
+                          >
+                            Cancel
+                          </Text>
+                        </Button>
+                        <Button
+                          flex={1}
+                          bg="red"
+                          onPress={() => void handleConfirmClearAll()}
+                          testID="failed-parsings-confirm-clear-button"
+                        >
+                          <Text
+                            color="white"
+                            fontWeight="700"
+                            fontSize="3"
+                          >
+                            Confirm
+                          </Text>
+                        </Button>
+                      </XStack>
+                    ) : (
+                      <Button
+                        flex={1}
+                        bg="background-hover"
+                        borderColor="border-color"
+                        borderWidth={1}
+                        onPress={() => setConfirmClearAll(true)}
+                        testID="failed-parsings-clear-all-button"
+                      >
+                        <Text color="red" fontWeight="700" fontSize="3">
+                          Clear All
+                        </Text>
+                      </Button>
+                    )}
                   </XStack>
-                ) : (
-                  <Button
-                    flex={1}
-                    bg="surface"
-                    borderColor="borderColor"
-                    borderWidth={1}
-                    onPress={() => setConfirmClearAll(true)}
-                    testID="failed-parsings-clear-all-button"
+                </YStack>
+              ) : null}
+
+              {feedback ? (
+                <Card
+                  bg="background-hover"
+                  borderColor={feedback.isError ? "red" : "border-color"}
+                  borderWidth={1}
+                  rounded="4"
+                  p="3"
+                  testID="failed-parsings-feedback"
+                >
+                  <Text
+                    fontFamily="body"
+                    color={feedback.isError ? "red" : "placeholder-color"}
+                    fontSize="2"
                   >
-                    <Text color="expense" fontWeight="700" fontSize="3">
-                      Clear All
-                    </Text>
-                  </Button>
-                )}
-              </XStack>
+                    {feedback.message}
+                  </Text>
+                </Card>
+              ) : null}
             </YStack>
-          ) : null}
-
-          {feedback ? (
+          }
+          ListEmptyComponent={
             <Card
-              bg="surface"
-              borderColor="borderColor"
-              borderWidth={1}
-              rounded="4"
-              p="3"
-              testID="failed-parsings-feedback"
-            >
-              <Text fontFamily="body" color="textSecondary" fontSize="2">
-                {feedback}
-              </Text>
-            </Card>
-          ) : null}
-
-          {visibleItems.length === 0 ? (
-            <Card
-              bg="surface"
-              borderColor="borderColor"
+              bg="background-hover"
+              borderColor="border-color"
               borderWidth={1}
               rounded="5"
               p="5"
@@ -289,7 +417,7 @@ export const FailedParsingsView = observer(function FailedParsingsView({
                 </Text>
                 <Text
                   fontFamily="body"
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize="2"
                   text="center"
                 >
@@ -299,103 +427,113 @@ export const FailedParsingsView = observer(function FailedParsingsView({
                 </Text>
               </YStack>
             </Card>
-          ) : (
-            visibleItems.map((entry) => {
-              const isRetryingThis = retryingId === entry.client_id;
-              return (
-                <Card
-                  key={entry.client_id}
-                  bg="surface"
-                  borderColor="borderColor"
-                  borderWidth={1}
-                  rounded="5"
-                  p="3.5"
-                  gap="2.5"
-                  testID={`failed-parse-card-${entry.client_id}`}
-                >
-                  <XStack items="center" justify="space-between" gap="2">
+          }
+          renderItem={({ item: entry }) => {
+            const isRetryingThis = retryingId === entry.client_id;
+            return (
+              <Card
+                bg="background-hover"
+                borderColor="border-color"
+                borderWidth={1}
+                rounded="5"
+                p="3.5"
+                gap="2.5"
+                testID={`failed-parse-card-${entry.client_id}`}
+              >
+                <XStack items="center" justify="space-between" gap="2">
+                  <Text
+                    fontFamily="heading"
+                    color="color"
+                    fontSize="4"
+                    fontWeight="700"
+                  >
+                    {entry.sender}
+                  </Text>
+                  <Text fontFamily="body" color="placeholder-color" fontSize="1">
+                    {formatReceivedAt(entry.received_at, calendarMode)}
+                  </Text>
+                </XStack>
+
+                <XStack items="center" justify="space-between" gap="2">
+                  <XStack
+                    bg="background-hover"
+                    px="2.5"
+                    py="1"
+                    rounded="2"
+                    shrink={1}
+                  >
                     <Text
-                      fontFamily="heading"
-                      color="color"
-                      fontSize="4"
+                      fontFamily="body"
+                      color="orange"
+                      fontSize="1"
                       fontWeight="700"
                     >
-                      {entry.sender}
-                    </Text>
-                    <Text fontFamily="body" color="textMuted" fontSize="1">
-                      {formatReceivedAt(entry.received_at, calendarMode)}
+                      {entry.reason ?? "Unknown parse error"}
                     </Text>
                   </XStack>
+                  {entry.parser_version ? (
+                    <Text fontFamily="body" color="placeholder-color" fontSize="1">
+                      {`v${entry.parser_version}`}
+                    </Text>
+                  ) : null}
+                </XStack>
 
-                  <XStack items="center" justify="space-between" gap="2">
-                    <XStack
-                      bg="warningBadgeBg"
-                      px="2.5"
-                      py="1"
-                      rounded="2"
-                      shrink={1}
-                    >
-                      <Text
-                        fontFamily="body"
-                        color="warning"
-                        fontSize="1"
-                        fontWeight="700"
-                      >
-                        {entry.reason ?? "Unknown parse error"}
-                      </Text>
-                    </XStack>
-                    {entry.parser_version ? (
-                      <Text fontFamily="body" color="textMuted" fontSize="1">
-                        {`v${entry.parser_version}`}
-                      </Text>
-                    ) : null}
-                  </XStack>
+                <YStack
+                  bg="background"
+                  borderColor="border-color"
+                  borderWidth={1}
+                  rounded="3"
+                  p="2.5"
+                >
+                  <Text fontFamily="body" color="placeholder-color" fontSize="2">
+                    {entry.body}
+                  </Text>
+                </YStack>
 
-                  <YStack
-                    bg="background"
-                    borderColor="borderColor"
-                    borderWidth={1}
-                    rounded="3"
-                    p="2.5"
+                <XStack gap="2">
+                  <Button
+                    flex={1}
+                    size="sm"
+                    bg="accent-background"
+                    disabled={retryingAll || retryingId !== null}
+                    onPress={() => void handleRetrySingle(entry)}
+                    testID={`failed-parse-retry-${entry.client_id}`}
                   >
-                    <Text fontFamily="body" color="textSecondary" fontSize="2">
-                      {entry.body}
+                    <Text color="accent-color" fontWeight="700" fontSize="2">
+                      {isRetryingThis ? "Retrying..." : "Retry"}
                     </Text>
-                  </YStack>
-
-                  <XStack gap="2">
-                    <Button
-                      flex={1}
-                      size="sm"
-                      bg="ctaLight"
-                      disabled={retryingAll || retryingId !== null}
-                      onPress={() => void handleRetrySingle(entry)}
-                      testID={`failed-parse-retry-${entry.client_id}`}
-                    >
-                      <Text color="ctaLightText" fontWeight="700" fontSize="2">
-                        {isRetryingThis ? "Retrying..." : "Retry"}
-                      </Text>
-                    </Button>
-                    <Button
-                      flex={1}
-                      size="sm"
-                      bg="surface"
-                      borderColor="borderColor"
-                      borderWidth={1}
-                      disabled={retryingAll || isRetryingThis}
-                      onPress={() => handleClearSingle(entry)}
-                      testID={`failed-parse-clear-${entry.client_id}`}
-                    >
-                      <Text color="expense" fontWeight="700" fontSize="2">
-                        Clear
-                      </Text>
-                    </Button>
-                  </XStack>
-                </Card>
-              );
-            })
-          )}
-        </ScrollView>
+                  </Button>
+                  <Button
+                    size="sm"
+                    bg="background-hover"
+                    borderColor="border-color"
+                    borderWidth={1}
+                    onPress={() => void handleShareEntries([entry])}
+                    testID={`failed-parse-share-${entry.client_id}`}
+                  >
+                    <Text color="color" fontWeight="700" fontSize="2">
+                      Share
+                    </Text>
+                  </Button>
+                  <Button
+                    flex={1}
+                    size="sm"
+                    bg="background-hover"
+                    borderColor="border-color"
+                    borderWidth={1}
+                    disabled={retryingAll || isRetryingThis}
+                    onPress={() => void handleClearSingle(entry)}
+                    testID={`failed-parse-clear-${entry.client_id}`}
+                  >
+                    <Text color="red" fontWeight="700" fontSize="2">
+                      Clear
+                    </Text>
+                  </Button>
+                </XStack>
+              </Card>
+            );
+          }}
+        />
       </YStack>
     </SafeAreaView>
   );

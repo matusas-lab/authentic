@@ -18,6 +18,8 @@ import { accountProvider$ } from "@/providers/account_provider";
 import { calendarMode$ } from "@/providers/business_provider";
 import { categoryProvider$ } from "@/providers/category_provider";
 import { transactionProvider$ } from "@/providers/transaction_provider";
+import { selfTransferLabelByReference$ } from "@/providers/transaction_selectors";
+import { isSelfTransferTransaction } from "@/utils/self_transfer_utils";
 import {
   deleteTransaction,
   updateTransactionNote,
@@ -49,7 +51,7 @@ function DetailRow({
 }) {
   return (
     <XStack py={10} items="center" justify="space-between" gap={12}>
-      <Text color="textSecondary" fontSize={13}>
+      <Text color="placeholder-color" fontSize={13}>
         {label}
       </Text>
       <Text
@@ -107,12 +109,15 @@ export const TransactionDetailsSheet = observer(
     if (!transaction) return null;
 
     const isCredit = isCreditTransaction(transaction);
-    const isSelfTransfer = transaction.flow_type === "INTERNAL_TRANSFER";
+    const isSelfTransfer = isSelfTransferTransaction(transaction, {
+      selfTransferLabelByReference: selfTransferLabelByReference$.get(),
+      categoriesById,
+    });
     const displayAmount = isCredit
       ? Math.abs(transaction.amount)
       : transactionDebitOutflow(transaction);
     const amountLabel = `${isCredit ? "+" : "-"} ${formatCurrency(displayAmount)}`;
-    const amountColor = isCredit ? "income" : "expense";
+    const amountColor = isCredit ? "green-500" : "red";
 
     const counterparty = getTransactionCounterparty(transaction);
     const reference = transaction.reference?.trim() || transaction.id;
@@ -155,13 +160,13 @@ export const TransactionDetailsSheet = observer(
         snapPoints={[85]}
         dismissOnSnapToBottom
       >
-        <Sheet.Overlay bg="sheetOverlay" />
-        <Sheet.Handle bg="borderColor" />
+        <Sheet.Overlay bg="background" />
+        <Sheet.Handle bg="border-color" />
         <Sheet.Container
-          bg="sheetSurface"
+          bg="background-hover"
           borderTopLeftRadius={20}
           borderTopRightRadius={20}
-          borderColor="borderColor"
+          borderColor="border-color"
           borderWidth={1}
         >
           <YStack flex={1} p={20} gap={12}>
@@ -176,8 +181,8 @@ export const TransactionDetailsSheet = observer(
               <Button
                 size="sm"
                 circular
-                bg="surface"
-                borderColor="borderColor"
+                bg="background-hover"
+                borderColor="border-color"
                 borderWidth={1}
                 accessibilityLabel="Close transaction details"
                 onPress={() => onOpenChange(false)}
@@ -185,7 +190,7 @@ export const TransactionDetailsSheet = observer(
                   <SymbolView
                     name={{ ios: "xmark", android: "close", web: "close" }}
                     size={16}
-                    tintColor={theme.textSecondary.val}
+                    tintColor={theme["placeholder-color"]?.val}
                   />
                 }
               />
@@ -195,7 +200,7 @@ export const TransactionDetailsSheet = observer(
               <Text color={amountColor} fontSize={26} fontWeight="800">
                 {amountLabel}
               </Text>
-              <Text color="textSecondary" fontSize={14}>
+              <Text color="placeholder-color" fontSize={14}>
                 {counterparty}
               </Text>
             </YStack>
@@ -203,16 +208,16 @@ export const TransactionDetailsSheet = observer(
             <ScrollView flex={1} showsVerticalScrollIndicator={false}>
               <YStack gap={4} pb={16}>
                 <DetailRow label="Reference" value={reference} />
-                <Separator borderColor="borderColor" />
+                <Separator borderColor="border-color" />
                 <DetailRow label="Bank" value={bankLabel} />
-                <Separator borderColor="borderColor" />
+                <Separator borderColor="border-color" />
                 <DetailRow label="Account" value={accountLabel} />
-                <Separator borderColor="borderColor" />
+                <Separator borderColor="border-color" />
                 <DetailRow label="Date & Time" value={formattedDate} />
 
                 {transaction.current_balance !== null ? (
                   <>
-                    <Separator borderColor="borderColor" />
+                    <Separator borderColor="border-color" />
                     <DetailRow
                       label="Balance After"
                       value={formatCurrency(transaction.current_balance)}
@@ -220,7 +225,7 @@ export const TransactionDetailsSheet = observer(
                   </>
                 ) : null}
 
-                <Separator borderColor="borderColor" />
+                <Separator borderColor="border-color" />
 
                 {/* View Original SMS (local-only transaction_source_sms) */}
                 <Pressable onPress={() => setShowOriginalSms((prev) => !prev)}>
@@ -247,7 +252,7 @@ export const TransactionDetailsSheet = observer(
                             }
                       }
                       size={14}
-                      tintColor={theme.textSecondary.val}
+                      tintColor={theme["placeholder-color"]?.val}
                     />
                   </XStack>
                 </Pressable>
@@ -255,7 +260,7 @@ export const TransactionDetailsSheet = observer(
                 {showOriginalSms ? (
                   <Card
                     bg="background"
-                    borderColor="borderColor"
+                    borderColor="border-color"
                     borderWidth={1}
                     p={12}
                     gap={6}
@@ -264,7 +269,7 @@ export const TransactionDetailsSheet = observer(
                     {sourceSmsRecord ? (
                       <>
                         <Text
-                          color="textSecondary"
+                          color="placeholder-color"
                           fontSize={11}
                           fontWeight="600"
                         >
@@ -274,7 +279,7 @@ export const TransactionDetailsSheet = observer(
                           selectable
                           textBreakStrategy="simple"
                           style={{
-                            color: theme.color.val,
+                            color: theme.color?.val,
                             fontSize: 13,
                             lineHeight: 19,
                           }}
@@ -283,7 +288,7 @@ export const TransactionDetailsSheet = observer(
                         </RNText>
                       </>
                     ) : (
-                      <Text color="textSecondary" fontSize={13}>
+                      <Text color="placeholder-color" fontSize={13}>
                         Original SMS is not stored on this device for this
                         transaction.
                       </Text>
@@ -291,7 +296,7 @@ export const TransactionDetailsSheet = observer(
                   </Card>
                 ) : null}
 
-                <Separator borderColor="borderColor" />
+                <Separator borderColor="border-color" />
 
                 {/* Categories */}
                 <Pressable
@@ -299,7 +304,7 @@ export const TransactionDetailsSheet = observer(
                   onPress={() => onRequestCategorize(transaction)}
                 >
                   <XStack py={12} items="center" justify="space-between">
-                    <Text color="textSecondary" fontSize={13}>
+                    <Text color="placeholder-color" fontSize={13}>
                       Categories
                     </Text>
                     <XStack items="center" gap={6}>
@@ -318,18 +323,18 @@ export const TransactionDetailsSheet = observer(
                             web: "chevron_right",
                           }}
                           size={13}
-                          tintColor={theme.textSecondary.val}
+                          tintColor={theme["placeholder-color"]?.val}
                         />
                       ) : null}
                     </XStack>
                   </XStack>
                 </Pressable>
 
-                <Separator borderColor="borderColor" />
+                <Separator borderColor="border-color" />
 
                 {/* Reason / Note */}
                 <YStack py={10} gap={8}>
-                  <Text color="textSecondary" fontSize={13}>
+                  <Text color="placeholder-color" fontSize={13}>
                     Reason
                   </Text>
                   <XStack gap={8} items="center">
@@ -341,14 +346,14 @@ export const TransactionDetailsSheet = observer(
                         setNoteSaved(false);
                       }}
                       placeholder="Add a reason or note"
-                      placeholderTextColor={theme.textSecondary.val as never}
-                      bg="surface"
-                      borderColor="borderColor"
+                      placeholderTextColor={theme["placeholder-color"]?.val as never}
+                      bg="background-hover"
+                      borderColor="border-color"
                       color="color"
                     />
                     <Button
-                      bg="surface"
-                      borderColor="borderColor"
+                      bg="background-hover"
+                      borderColor="border-color"
                       borderWidth={1}
                       onPress={handleSaveReason}
                     >
@@ -364,8 +369,8 @@ export const TransactionDetailsSheet = observer(
                     <XStack gap={10}>
                       <Button
                         flex={1}
-                        bg="surface"
-                        borderColor="borderColor"
+                        bg="background-hover"
+                        borderColor="border-color"
                         borderWidth={1}
                         onPress={() => setConfirmDelete(false)}
                       >
@@ -378,10 +383,10 @@ export const TransactionDetailsSheet = observer(
                       </Button>
                       <Button
                         flex={1}
-                        bg="expense"
+                        bg="red"
                         onPress={handleDelete}
                       >
-                        <Text color="expenseText" fontWeight="700">
+                        <Text color="white" fontWeight="700">
                           Confirm Delete
                         </Text>
                       </Button>
@@ -389,11 +394,11 @@ export const TransactionDetailsSheet = observer(
                   ) : (
                     <Button
                       bg="transparent"
-                      borderColor="expense"
+                      borderColor="red"
                       borderWidth={1}
                       onPress={() => setConfirmDelete(true)}
                     >
-                      <Text color="expense" fontWeight="700">
+                      <Text color="red" fontWeight="700">
                         Delete transaction
                       </Text>
                     </Button>

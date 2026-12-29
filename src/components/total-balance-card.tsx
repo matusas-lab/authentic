@@ -21,7 +21,7 @@ export interface TotalBalanceCardProps {
  * for Home, Accounts overview, and bank-specific detail views.
  */
 export function TotalBalanceCard({
-  title = "TOTAL BALANCE",
+  title = "Bank BALANCE",
   totalBalance,
   showBalance,
   onToggleBalance,
@@ -37,8 +37,8 @@ export function TotalBalanceCard({
 
   return (
     <Card
-      bg="surface"
-      borderColor="borderColor"
+      bg="background-hover"
+      borderColor="border-color"
       borderWidth={1}
       p="4"
       rounded="5"
@@ -49,7 +49,7 @@ export function TotalBalanceCard({
           {headerLeft}
           <Text
             fontFamily="body"
-            color="textSecondary"
+            color="placeholder-color"
             fontSize="2"
             letterSpacing={1.1}
             fontWeight="600"
@@ -83,34 +83,34 @@ export function TotalBalanceCard({
                 web: showBalance ? "visibility" : "visibility_off",
               }}
               size={22}
-              tintColor={theme.textSecondary.val}
+              tintColor={theme["placeholder-color"]?.val}
             />
           </YStack>
         </Pressable>
       </XStack>
 
       {subtitle ? (
-        <Text fontFamily="body" color="textSecondary" fontSize="3">
+        <Text fontFamily="body" color="placeholder-color" fontSize="3">
           {subtitle}
         </Text>
       ) : null}
 
       {footer || hasCreditDebitFooter ? (
         <>
-          <Separator borderColor="borderColor" />
+          <Separator borderColor="border-color" />
           {footer ?? (
             <XStack items="center" gap="2">
-              <Text fontFamily="body" color="income" fontSize="3" fontWeight="700">
+              <Text fontFamily="body" color="green-500" fontSize="3" fontWeight="700">
                 {showBalance
                   ? `+${formatCurrency(totalCredit ?? 0)}`
                   : "+ETB ***"}
               </Text>
-              <Text fontFamily="body" color="textMuted" fontSize="3">
+              <Text fontFamily="body" color="placeholder-color" fontSize="3">
                 |
               </Text>
               <Text
                 fontFamily="body"
-                color="expense"
+                color="red"
                 fontSize="3"
                 fontWeight="700"
               >

@@ -1,3 +1,4 @@
+import { TotalBalanceCard } from "@/components/total-balance-card";
 import { CASH_CONSTANTS } from "@/constants/cash_constants";
 import type { Bank } from "@/models/bank";
 import {
@@ -5,15 +6,17 @@ import {
   accountsOverviewSummary$,
   bankSummaries$,
 } from "@/providers/transaction_selectors";
-import { showBalance$, toggleShowBalance } from "@/providers/ui_preferences_provider";
-import { logTransactionProviderDiagnostics } from "@/utils/transaction_diagnostics";
+import {
+  showBalance$,
+  toggleShowBalance,
+} from "@/providers/ui_preferences_provider";
 import {
   type DetectedBank,
   detectUnregisteredBanks,
 } from "@/services/bank_detection_service";
 import type { SmsIngestionPorts } from "@/services/sms_service";
 import { formatCurrency, getBankShortLabel } from "@/utils/formatters";
-import { TotalBalanceCard } from "@/components/total-balance-card";
+import { logTransactionProviderDiagnostics } from "@/utils/transaction_diagnostics";
 import { observer } from "@legendapp/state/react";
 import { router } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -60,17 +63,34 @@ export const AccountsTab = observer(function AccountsTab({
 
   const showBalance = showBalance$.get();
   const [detectedBanks, setDetectedBanks] = useState<DetectedBank[]>([]);
+  const [detectionError, setDetectionError] = useState<string | null>(null);
   const [sheetDraft, setSheetDraft] = useState<AddSheetDraft>({ open: false });
 
   const loadDetectedBanks = useCallback(
     async (forceRefresh = false) => {
-      const results = await detectUnregisteredBanks({
-        forceRefresh,
-        ports: ports?.inboxReader
-          ? { inboxReader: ports.inboxReader }
-          : undefined,
-      });
-      setDetectedBanks(results);
+      try {
+        const outcome = await detectUnregisteredBanks({
+          forceRefresh,
+          ports: ports?.inboxReader
+            ? { inboxReader: ports.inboxReader }
+            : undefined,
+        });
+        setDetectedBanks(outcome.detectedBanks);
+        if (outcome.permissionDenied || outcome.errorMessage) {
+          setDetectionError(
+            outcome.errorMessage ??
+              "SMS permission is required to detect bank accounts.",
+          );
+        } else {
+          setDetectionError(null);
+        }
+      } catch (err) {
+        setDetectionError(
+          err instanceof Error
+            ? err.message
+            : "Could not scan SMS inbox for bank accounts.",
+        );
+      }
     },
     [ports?.inboxReader],
   );
@@ -126,6 +146,32 @@ export const AccountsTab = observer(function AccountsTab({
           totalDebit={overview.totalDebit}
         />
 
+        {detectionError ? (
+          <Card
+            bg="background-hover"
+            borderColor="border-color"
+            borderWidth={1}
+            p={12}
+            rounded={12}
+            testID="accounts-detection-error"
+          >
+            <XStack items="center" justify="space-between" gap={8}>
+              <Text color="orange" fontSize={12} fontWeight="600" flex={1}>
+                {detectionError}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Retry bank detection"
+                onPress={() => void loadDetectedBanks(true)}
+              >
+                <Text color="color" fontSize={12} fontWeight="700">
+                  Retry
+                </Text>
+              </Pressable>
+            </XStack>
+          </Card>
+        ) : null}
+
         <YStack gap={12}>
           {rows.map((row, rowIndex) => (
             <XStack key={`row-${rowIndex}`} gap={12}>
@@ -167,8 +213,8 @@ export const AccountsTab = observer(function AccountsTab({
                     >
                       <Card
                         flex={1}
-                        bg="surface"
-                        borderColor="borderColor"
+                        bg="background-hover"
+                        borderColor="border-color"
                         borderWidth={1}
                         p={14}
                         rounded={12}
@@ -189,11 +235,11 @@ export const AccountsTab = observer(function AccountsTab({
                             size={38}
                           />
                         </XStack>
-                        <Text color="textSecondary" fontSize={12}>
+                        <Text color="placeholder-color" fontSize={12}>
                           {subtitle}
                         </Text>
                         <Text
-                          color="textSecondary"
+                          color="placeholder-color"
                           fontSize={13}
                           fontWeight="600"
                         >
@@ -222,8 +268,8 @@ export const AccountsTab = observer(function AccountsTab({
                     >
                       <Card
                         flex={1}
-                        bg="surface"
-                        borderColor="borderColor"
+                        bg="background-hover"
+                        borderColor="border-color"
                         borderWidth={1}
                         p={14}
                         rounded={12}
@@ -232,7 +278,7 @@ export const AccountsTab = observer(function AccountsTab({
                         <XStack justify="space-between" items="flex-start">
                           <Text
                             flex={1}
-                            color="textSecondary"
+                            color="placeholder-color"
                             fontSize={16}
                             fontWeight="700"
                           >
@@ -244,7 +290,7 @@ export const AccountsTab = observer(function AccountsTab({
                             size={38}
                           />
                         </XStack>
-                        <Text color="textSecondary" fontSize={12}>
+                        <Text color="placeholder-color" fontSize={12}>
                           {formatCompactCount(
                             detected.messageCount,
                             "message",
@@ -253,25 +299,17 @@ export const AccountsTab = observer(function AccountsTab({
                         </Text>
                         <XStack
                           self="flex-start"
-                          bg="borderColor"
+                          bg="border-color"
                           px={8}
                           py={4}
                           rounded={6}
                           items="center"
                           gap={4}
                         >
-                          <Text
-                            color="color"
-                            fontSize={11}
-                            fontWeight="700"
-                          >
+                          <Text color="color" fontSize={11} fontWeight="700">
                             +
                           </Text>
-                          <Text
-                            color="color"
-                            fontSize={11}
-                            fontWeight="600"
-                          >
+                          <Text color="color" fontSize={11} fontWeight="600">
                             Tap to add
                           </Text>
                         </XStack>
@@ -288,8 +326,8 @@ export const AccountsTab = observer(function AccountsTab({
                   >
                     <Card
                       flex={1}
-                      bg="surface"
-                      borderColor="borderColor"
+                      bg="background-hover"
+                      borderColor="border-color"
                       borderWidth={1}
                       p={14}
                       rounded={12}
@@ -308,13 +346,13 @@ export const AccountsTab = observer(function AccountsTab({
                           w={38}
                           h={38}
                           rounded={999}
-                          borderColor="borderColor"
+                          borderColor="border-color"
                           borderWidth={1}
                           items="center"
                           justify="center"
                         >
                           <Text
-                            color="textSecondary"
+                            color="placeholder-color"
                             fontSize={20}
                             fontWeight="600"
                           >
@@ -322,11 +360,11 @@ export const AccountsTab = observer(function AccountsTab({
                           </Text>
                         </YStack>
                       </XStack>
-                      <Text color="textSecondary" fontSize={12}>
+                      <Text color="placeholder-color" fontSize={12}>
                         Register new
                       </Text>
                       <Text
-                        color="textSecondary"
+                        color="placeholder-color"
                         fontSize={13}
                         fontWeight="600"
                       >

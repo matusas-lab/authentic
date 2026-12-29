@@ -12,6 +12,7 @@ import {
   XStack,
   YStack, useTheme } from "tamagui";
 
+import { TamaguiDatePicker } from "@/components/ui/date-picker";
 import type { Account } from "@/models/account";
 import type { Category } from "@/models/category";
 import {
@@ -53,15 +54,15 @@ function FilterChip({
         px={12}
         py={7}
         rounded={999}
-        bg={selected ? "ctaLight" : "surface"}
+        bg={selected ? "accent-background" : "background-hover"}
         borderWidth={1}
-        borderColor={selected ? "ctaLight" : "borderColor"}
+        borderColor={selected ? "accent-background" : "border-color"}
       >
         <Text
           fontSize={13}
           fontWeight={selected ? "700" : "500"}
           color={
-            selected ? "ctaLightText" : "color"
+            selected ? "accent-color" : "color"
           }
         >
           {label}
@@ -153,13 +154,13 @@ export function FilterTransactionsSheet({
       snapPoints={[85]}
       dismissOnSnapToBottom
     >
-      <Sheet.Overlay bg="sheetOverlay" />
-      <Sheet.Handle bg="borderColor" />
+      <Sheet.Overlay bg="background" />
+      <Sheet.Handle bg="border-color" />
       <Sheet.Container
-        bg="sheetSurface"
+        bg="background-hover"
         borderTopLeftRadius={20}
         borderTopRightRadius={20}
-        borderColor="borderColor"
+        borderColor="border-color"
         borderWidth={1}
       >
         <YStack flex={1} p={20} gap={14}>
@@ -174,8 +175,8 @@ export function FilterTransactionsSheet({
             <Button
               size="sm"
               circular
-              bg="surface"
-              borderColor="borderColor"
+              bg="background-hover"
+              borderColor="border-color"
               borderWidth={1}
               accessibilityLabel="Close filter transactions"
               onPress={() => onOpenChange(false)}
@@ -183,7 +184,7 @@ export function FilterTransactionsSheet({
                 <SymbolView
                   name={{ ios: "xmark", android: "close", web: "close" }}
                   size={16}
-                  tintColor={theme.textSecondary.val}
+                  tintColor={theme["placeholder-color"]?.val}
                 />
               }
             />
@@ -194,7 +195,7 @@ export function FilterTransactionsSheet({
               {/* TYPE */}
               <YStack gap={8}>
                 <Text
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize={12}
                   fontWeight="700"
                   letterSpacing={0.8}
@@ -230,7 +231,7 @@ export function FilterTransactionsSheet({
               {bankIds.length > 0 ? (
                 <YStack gap={8}>
                   <Text
-                    color="textSecondary"
+                    color="placeholder-color"
                     fontSize={12}
                     fontWeight="700"
                     letterSpacing={0.8}
@@ -271,7 +272,7 @@ export function FilterTransactionsSheet({
               {visibleAccounts.length > 0 ? (
                 <YStack gap={8}>
                   <Text
-                    color="textSecondary"
+                    color="placeholder-color"
                     fontSize={12}
                     fontWeight="700"
                     letterSpacing={0.8}
@@ -312,7 +313,7 @@ export function FilterTransactionsSheet({
               {/* CATEGORY */}
               <YStack gap={8}>
                 <Text
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize={12}
                   fontWeight="700"
                   letterSpacing={0.8}
@@ -356,7 +357,7 @@ export function FilterTransactionsSheet({
               {/* AMOUNT RANGE */}
               <YStack gap={8}>
                 <Text
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize={12}
                   fontWeight="700"
                   letterSpacing={0.8}
@@ -373,20 +374,20 @@ export function FilterTransactionsSheet({
                           value={value}
                           onChangeText={onChange}
                           placeholder="Min"
-                          placeholderTextColor={theme.textSecondary.val as never}
+                          placeholderTextColor={theme["placeholder-color"]?.val as never}
                           keyboardType="numeric"
-                          bg="surface"
+                          bg="background-hover"
                           borderColor={
                             errors.minAmountInput
-                              ? "expense"
-                              : "borderColor"
+                              ? "red"
+                              : "border-color"
                           }
                           color="color"
                         />
                       )}
                     />
                     {errors.minAmountInput ? (
-                      <Text color="expense" fontSize={11}>
+                      <Text color="red" fontSize={11}>
                         {errors.minAmountInput.message}
                       </Text>
                     ) : null}
@@ -401,20 +402,20 @@ export function FilterTransactionsSheet({
                           value={value}
                           onChangeText={onChange}
                           placeholder="Max"
-                          placeholderTextColor={theme.textSecondary.val as never}
+                          placeholderTextColor={theme["placeholder-color"]?.val as never}
                           keyboardType="numeric"
-                          bg="surface"
+                          bg="background-hover"
                           borderColor={
                             errors.maxAmountInput
-                              ? "expense"
-                              : "borderColor"
+                              ? "red"
+                              : "border-color"
                           }
                           color="color"
                         />
                       )}
                     />
                     {errors.maxAmountInput ? (
-                      <Text color="expense" fontSize={11}>
+                      <Text color="red" fontSize={11}>
                         {errors.maxAmountInput.message}
                       </Text>
                     ) : null}
@@ -425,7 +426,7 @@ export function FilterTransactionsSheet({
               {/* DATE RANGE */}
               <YStack gap={8}>
                 <Text
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize={12}
                   fontWeight="700"
                   letterSpacing={0.8}
@@ -438,23 +439,19 @@ export function FilterTransactionsSheet({
                       control={control}
                       name="startDateInput"
                       render={({ field: { value, onChange } }) => (
-                        <Input
+                        <TamaguiDatePicker
+                          mode="date"
                           value={value}
-                          onChangeText={onChange}
+                          onChange={onChange}
                           placeholder="Start (YYYY-MM-DD)"
-                          placeholderTextColor={theme.textSecondary.val as never}
-                          bg="surface"
-                          borderColor={
-                            errors.startDateInput
-                              ? "expense"
-                              : "borderColor"
-                          }
-                          color="color"
+                          hasError={Boolean(errors.startDateInput)}
+                          allowClear
+                          accessibilityLabel="Filter start date"
                         />
                       )}
                     />
                     {errors.startDateInput ? (
-                      <Text color="expense" fontSize={11}>
+                      <Text color="red" fontSize={11}>
                         {errors.startDateInput.message}
                       </Text>
                     ) : null}
@@ -465,23 +462,19 @@ export function FilterTransactionsSheet({
                       control={control}
                       name="endDateInput"
                       render={({ field: { value, onChange } }) => (
-                        <Input
+                        <TamaguiDatePicker
+                          mode="date"
                           value={value}
-                          onChangeText={onChange}
+                          onChange={onChange}
                           placeholder="End (YYYY-MM-DD)"
-                          placeholderTextColor={theme.textSecondary.val as never}
-                          bg="surface"
-                          borderColor={
-                            errors.endDateInput
-                              ? "expense"
-                              : "borderColor"
-                          }
-                          color="color"
+                          hasError={Boolean(errors.endDateInput)}
+                          allowClear
+                          accessibilityLabel="Filter end date"
                         />
                       )}
                     />
                     {errors.endDateInput ? (
-                      <Text color="expense" fontSize={11}>
+                      <Text color="red" fontSize={11}>
                         {errors.endDateInput.message}
                       </Text>
                     ) : null}
@@ -494,8 +487,8 @@ export function FilterTransactionsSheet({
           <XStack gap={10}>
             <Button
               flex={1}
-              bg="surface"
-              borderColor="borderColor"
+              bg="background-hover"
+              borderColor="border-color"
               borderWidth={1}
               onPress={handleClearAll}
             >
@@ -505,12 +498,12 @@ export function FilterTransactionsSheet({
             </Button>
             <Button
               flex={1}
-              bg="ctaLight"
+              bg="accent-background"
               onPress={() => {
                 void handleSubmit(onSubmit)();
               }}
             >
-              <Text color="ctaLightText" fontWeight="700">
+              <Text color="accent-color" fontWeight="700">
                 Apply Filters
               </Text>
             </Button>

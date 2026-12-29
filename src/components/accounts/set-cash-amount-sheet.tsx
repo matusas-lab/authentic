@@ -65,17 +65,17 @@ export function SetCashAmountSheet({
       snapPointsMode="fit"
       dismissOnSnapToBottom
     >
-      <Sheet.Overlay bg="sheetOverlay" />
-      <Sheet.Handle bg="borderColor" />
+      <Sheet.Overlay bg="background" />
+      <Sheet.Handle bg="border-color" />
       <Sheet.Container
-        bg="sheetSurface"
+        bg="background-hover"
         borderTopLeftRadius={20}
         borderTopRightRadius={20}
-        borderColor="borderColor"
+        borderColor="border-color"
         borderWidth={1}
         p={20}
       >
-        <Sheet.Background bg="sheetSurface" />
+        <Sheet.Background bg="background-hover" />
         <YStack gap={16}>
           <YStack gap={4}>
             <Text
@@ -85,14 +85,14 @@ export function SetCashAmountSheet({
             >
               Set Cash Amount
             </Text>
-            <Text color="textSecondary" fontSize={13}>
+            <Text color="placeholder-color" fontSize={13}>
               Current Cash Wallet balance: {formatCurrency(currentBalance)}
             </Text>
           </YStack>
 
           <YStack gap={6}>
             <Text
-              color="textSecondary"
+              color="placeholder-color"
               fontSize={12}
               fontWeight="600"
             >
@@ -106,10 +106,10 @@ export function SetCashAmountSheet({
                   accessibilityLabel="Target Cash Amount"
                   keyboardType="decimal-pad"
                   placeholder="0.00"
-                  placeholderTextColor="textSecondary"
+                  placeholderTextColor="placeholder-color"
                   bg="background"
                   borderColor={
-                    errors.amount ? "expense" : "borderColor"
+                    errors.amount ? "red" : "border-color"
                   }
                   borderWidth={1}
                   color="color"
@@ -120,7 +120,7 @@ export function SetCashAmountSheet({
               )}
             />
             {errors.amount ? (
-              <Text color="expense" fontSize={12}>
+              <Text color="red" fontSize={12}>
                 {errors.amount.message}
               </Text>
             ) : null}
@@ -129,24 +129,24 @@ export function SetCashAmountSheet({
           <XStack gap={10}>
             <Button
               flex={1}
-              bg="surface"
-              borderColor="borderColor"
+              bg="background-hover"
+              borderColor="border-color"
               borderWidth={1}
               onPress={() => onOpenChange(false)}
             >
-              <Text color="textSecondary" fontWeight="600">
+              <Text color="placeholder-color" fontWeight="600">
                 Cancel
               </Text>
             </Button>
             <Button
               flex={1}
               accessibilityLabel="Confirm Cash Amount"
-              bg="ctaLight"
+              bg="accent-background"
               disabled={!isValid || isSubmitting || !amountVal?.trim()}
               opacity={!isValid || isSubmitting ? 0.5 : 1}
               onPress={() => void handleSubmit(onSubmit)()}
             >
-              <Text color="ctaLightText" fontWeight="700">
+              <Text color="accent-color" fontWeight="700">
                 Save Amount
               </Text>
             </Button>

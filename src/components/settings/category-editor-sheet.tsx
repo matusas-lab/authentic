@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { SymbolView } from "expo-symbols";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { Pressable } from "react-native";
 import {
@@ -29,6 +29,7 @@ import {
   deactivateCategory,
   saveCategoryFromForm,
 } from "@/repositories/category_repository";
+import { runUiAction } from "@/utils/ui_action_outcome";
 
 export interface CategoryEditorSheetProps {
   readonly open: boolean;
@@ -115,6 +116,7 @@ export function CategoryEditorSheet({
 }: CategoryEditorSheetProps) {
   const theme = useTheme();
   const isEditing = existing !== null;
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const {
     control,
@@ -132,6 +134,11 @@ export function CategoryEditorSheet({
     }
   }, [open, existing, initialFlow, reset]);
 
+  const handleSheetOpenChange = (nextOpen: boolean) => {
+    setSubmitError(null);
+    onOpenChange(nextOpen);
+  };
+
   const currentFlow = useWatch({ control, name: "flow" });
 
   if (!open) {
@@ -144,38 +151,62 @@ export function CategoryEditorSheet({
     iconColumns.push(CATEGORY_ICON_OPTIONS.slice(i, i + 2));
   }
 
-  const onSubmit = (values: CategoryFormValues) => {
+  const onSubmit = async (values: CategoryFormValues) => {
+    setSubmitError(null);
     const businessId =
       activeBusiness$.peek()?.id ?? DEFAULT_PREAUTH_BUSINESS_ID;
-    saveCategoryFromForm({
-      existing,
-      values,
-      businessId,
+    const outcome = await runUiAction({
+      fn: () =>
+        saveCategoryFromForm({
+          existing,
+          values,
+          businessId,
+        }),
+      code: "CATEGORY_SAVE_FAILED",
+      fallbackMessage: "Could not save category. Please try again.",
     });
-    onOpenChange(false);
+
+    if (!outcome.ok) {
+      setSubmitError(outcome.errorMessage);
+      return;
+    }
+
+    handleSheetOpenChange(false);
   };
 
-  const handleDeactivate = () => {
+  const handleDeactivate = async () => {
     if (!existing) return;
-    deactivateCategory(existing.id);
-    onOpenChange(false);
+    setSubmitError(null);
+    const outcome = await runUiAction({
+      fn: () => deactivateCategory(existing.id),
+      code: "CATEGORY_ARCHIVE_FAILED",
+      fallbackMessage: "Could not archive category. Please try again.",
+      context: { categoryId: existing.id },
+    });
+
+    if (!outcome.ok) {
+      setSubmitError(outcome.errorMessage);
+      return;
+    }
+
+    handleSheetOpenChange(false);
   };
 
   return (
     <Sheet
       modal
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={handleSheetOpenChange}
       snapPoints={[90]}
       dismissOnSnapToBottom
     >
-      <Sheet.Overlay bg="sheetOverlay" />
-      <Sheet.Handle bg="borderColor" />
+      <Sheet.Overlay bg="background" />
+      <Sheet.Handle bg="border-color" />
       <Sheet.Container
-        bg="sheetSurface"
+        bg="background-hover"
         borderTopLeftRadius={20}
         borderTopRightRadius={20}
-        borderColor="borderColor"
+        borderColor="border-color"
         borderWidth={1}
       >
         <YStack flex={1} p="5" gap="4">
@@ -195,14 +226,14 @@ export function CategoryEditorSheet({
               h="9"
               circular
               bg="transparent"
-              onPress={() => onOpenChange(false)}
+              onPress={() => handleSheetOpenChange(false)}
               accessibilityLabel="Close category editor"
               testID="category-cancel-button"
             >
               <SymbolView
                 name={{ ios: "xmark", android: "close", web: "close" }}
                 size={18}
-                tintColor={theme.textSecondary.val}
+                tintColor={theme["placeholder-color"]?.val}
               />
             </Button>
           </XStack>
@@ -218,8 +249,8 @@ export function CategoryEditorSheet({
               name="flow"
               render={({ field: { onChange, value } }) => (
                 <XStack
-                  bg="surface"
-                  borderColor="borderColor"
+                  bg="background-hover"
+                  borderColor="border-color"
                   borderWidth={1}
                   rounded="4"
                   p="1"
@@ -249,7 +280,7 @@ export function CategoryEditorSheet({
                             fontFamily="body"
                             fontSize="3"
                             fontWeight={selected ? "700" : "500"}
-                            color={selected ? "color" : "textSecondary"}
+                            color={selected ? "color" : "placeholder-color"}
                           >
                             {flowOption.label}
                           </Text>
@@ -272,11 +303,11 @@ export function CategoryEditorSheet({
                     onChangeText={onChange}
                     onBlur={onBlur}
                     placeholder="Name"
-                    bg="surface"
-                    borderColor={errors.name ? "expense" : "borderColor"}
+                    bg="background-hover"
+                    borderColor={errors.name ? "red" : "border-color"}
                     borderWidth={1}
                     color="color"
-                    placeholderTextColor="textSecondary"
+                    placeholderTextColor="placeholder-color"
                     rounded="4"
                     px="3.5"
                     py="3"
@@ -285,7 +316,7 @@ export function CategoryEditorSheet({
                 )}
               />
               {errors.name ? (
-                <Text fontFamily="body" color="expense" fontSize="2">
+                <Text fontFamily="body" color="red" fontSize="2">
                   {errors.name.message}
                 </Text>
               ) : null}
@@ -304,11 +335,11 @@ export function CategoryEditorSheet({
                   multiline
                   numberOfLines={3}
                   minH={78}
-                  bg="surface"
-                  borderColor="borderColor"
+                  bg="background-hover"
+                  borderColor="border-color"
                   borderWidth={1}
                   color="color"
-                  placeholderTextColor="textSecondary"
+                  placeholderTextColor="placeholder-color"
                   rounded="4"
                   px="3.5"
                   py="3"
@@ -321,7 +352,7 @@ export function CategoryEditorSheet({
             <YStack gap="2">
               <Text
                 fontFamily="body"
-                color="textSecondary"
+                color="placeholder-color"
                 fontSize="1"
                 fontWeight="700"
                 letterSpacing={0.8}
@@ -348,17 +379,17 @@ export function CategoryEditorSheet({
                             gap="3"
                             p="3.5"
                             rounded="4"
-                            bg="surface"
+                            bg="background-hover"
                             borderWidth={selected ? 1.5 : 1}
-                            borderColor={selected ? "color" : "borderColor"}
+                            borderColor={selected ? "color" : "border-color"}
                           >
                             <YStack
                               w="5"
                               h="5"
-                              rounded="pill"
-                              bg={selected ? "ctaLight" : "transparent"}
+                              rounded={999}
+                              bg={selected ? "accent-background" : "transparent"}
                               borderWidth={selected ? 0 : 1.5}
-                              borderColor="textSecondary"
+                              borderColor="placeholder-color"
                               items="center"
                               justify="center"
                             >
@@ -370,7 +401,7 @@ export function CategoryEditorSheet({
                                     web: "check",
                                   }}
                                   size={12}
-                                  tintColor={theme.ctaLightText.val}
+                                  tintColor={theme["accent-color"]?.val}
                                 />
                               ) : null}
                             </YStack>
@@ -385,7 +416,7 @@ export function CategoryEditorSheet({
                               </Text>
                               <Text
                                 fontFamily="body"
-                                color="textSecondary"
+                                color="placeholder-color"
                                 fontSize="2"
                               >
                                 {option.subtitle}
@@ -404,7 +435,7 @@ export function CategoryEditorSheet({
             <YStack gap="2">
               <Text
                 fontFamily="body"
-                color="textSecondary"
+                color="placeholder-color"
                 fontSize="1"
                 fontWeight="700"
                 letterSpacing={0.8}
@@ -429,7 +460,7 @@ export function CategoryEditorSheet({
                           <YStack
                             w="8"
                             h="8"
-                            rounded="pill"
+                            rounded={999}
                             bg={option.hex as never}
                             borderWidth={selected ? 2.5 : 0}
                             borderColor={selected ? "color" : "transparent"}
@@ -444,8 +475,8 @@ export function CategoryEditorSheet({
 
             {/* Recurring Card */}
             <YStack
-              bg="surface"
-              borderColor="borderColor"
+              bg="background-hover"
+              borderColor="border-color"
               borderWidth={1}
               rounded="4"
               p="3.5"
@@ -462,7 +493,7 @@ export function CategoryEditorSheet({
                         web: "refresh",
                       }}
                       size={18}
-                      tintColor={theme.textSecondary.val}
+                      tintColor={theme["placeholder-color"]?.val}
                     />
                     <YStack flex={1} gap="0.5">
                       <Text
@@ -473,7 +504,11 @@ export function CategoryEditorSheet({
                       >
                         Recurring
                       </Text>
-                      <Text fontFamily="body" color="textSecondary" fontSize="2">
+                      <Text
+                        fontFamily="body"
+                        color="placeholder-color"
+                        fontSize="2"
+                      >
                         {currentFlow === "income"
                           ? "Monthly/weekly repeating income"
                           : "Monthly/weekly repeating expenses"}
@@ -496,7 +531,7 @@ export function CategoryEditorSheet({
             <YStack gap="2">
               <Text
                 fontFamily="body"
-                color="textSecondary"
+                color="placeholder-color"
                 fontSize="1"
                 fontWeight="700"
                 letterSpacing={0.8}
@@ -528,9 +563,9 @@ export function CategoryEditorSheet({
                                 w="11"
                                 h="11"
                                 rounded="3"
-                                bg={selected ? "ctaLight" : "surface"}
+                                bg={selected ? "accent-background" : "background-hover"}
                                 borderColor={
-                                  selected ? "ctaLight" : "borderColor"
+                                  selected ? "accent-background" : "border-color"
                                 }
                                 borderWidth={1}
                                 items="center"
@@ -541,8 +576,8 @@ export function CategoryEditorSheet({
                                   size={18}
                                   tintColor={
                                     selected
-                                      ? theme.ctaLightText.val
-                                      : theme.color.val
+                                      ? theme["accent-color"]?.val
+                                      : theme.color?.val
                                   }
                                 />
                               </YStack>
@@ -554,7 +589,7 @@ export function CategoryEditorSheet({
                   </ScrollView>
                 )}
               />
-              <Text fontFamily="body" color="textSecondary" fontSize="2">
+              <Text fontFamily="body" color="placeholder-color" fontSize="2">
                 Swipe sideways to see more icons.
               </Text>
             </YStack>
@@ -562,10 +597,21 @@ export function CategoryEditorSheet({
 
           {/* Footer Save Button */}
           <YStack gap="2">
+            {submitError ? (
+              <Text
+                fontFamily="body"
+                color="red"
+                fontSize="2"
+                testID="category-editor-submit-error"
+              >
+                {submitError}
+              </Text>
+            ) : null}
+
             <Button
-              bg="ctaLight"
+              bg="accent-background"
               rounded="4"
-              color="ctaLightText"
+              color="accent-color"
               fontWeight="700"
               disabled={isSubmitting}
               onPress={() => void handleSubmit(onSubmit)()}
@@ -577,12 +623,12 @@ export function CategoryEditorSheet({
             {isEditing && existing && !existing.is_builtin ? (
               <Button
                 bg="transparent"
-                borderColor="expense"
+                borderColor="red"
                 borderWidth={1}
                 rounded="4"
-                color="expense"
+                color="red"
                 fontWeight="600"
-                onPress={handleDeactivate}
+                onPress={() => void handleDeactivate()}
                 testID="category-archive-button"
               >
                 Archive Category

@@ -6,7 +6,10 @@ import { useTheme } from "tamagui";
 
 import { AddAccountSheet } from "@/components/accounts/add-account-sheet";
 import { BankDetailView } from "@/components/accounts/bank-detail-view";
-import { showBalance$, toggleShowBalance } from "@/providers/ui_preferences_provider";
+import {
+  showBalance$,
+  toggleShowBalance,
+} from "@/providers/ui_preferences_provider";
 import { logTransactionProviderDiagnostics } from "@/utils/transaction_diagnostics";
 
 export default observer(function BankDetailScreen() {
@@ -19,7 +22,7 @@ export default observer(function BankDetailScreen() {
   const [addSheetBankId, setAddSheetBankId] = useState<number | null>(null);
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background.val }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background?.val }}>
       <BankDetailView
         bankId={bankId}
         showBalance={showBalance}

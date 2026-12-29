@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { observer } from "@legendapp/state/react";
 import { SymbolView } from "expo-symbols";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { Pressable } from "react-native";
 import {
@@ -11,16 +11,26 @@ import {
   Sheet,
   Text,
   XStack,
-  YStack, useTheme } from "tamagui";
+  YStack,
+  useTheme,
+} from "tamagui";
 
+import { resolveTransactionCounterparty } from "@/models/auto_category_rule";
 import {
   type CategorizeTransactionFormValues,
   categorizeTransactionFormSchema,
 } from "@/models/categorize_transaction_form";
-import type { Transaction } from "@/models/transaction";
+import {
+  type Transaction,
+  normalizeCategoryIds,
+  resolvePrimaryCategoryId,
+  selectedCategoryIds,
+} from "@/models/transaction";
 import { categoryList$ } from "@/providers/category_provider";
+import { findMatchingAutoCategoryRules } from "@/repositories/auto_category_rule_repository";
 import { ensureDefaultCategories } from "@/repositories/category_repository";
-import { setTransactionCategory } from "@/repositories/transaction_repository";
+import { categorizeTransactionWithRules } from "@/services/categorization_service";
+import { runUiAction } from "@/utils/ui_action_outcome";
 
 export interface CategorizeTransactionSheetProps {
   readonly open: boolean;
@@ -36,8 +46,12 @@ export const CategorizeTransactionSheet = observer(
   }: CategorizeTransactionSheetProps) {
     const theme = useTheme();
     const categories = categoryList$.get();
+    const [submitError, setSubmitError] = useState<string | null>(null);
 
     useEffect(() => {
+      if (open) {
+        setSubmitError(null);
+      }
       if (open && transaction) {
         ensureDefaultCategories(transaction.business_id);
       }
@@ -47,37 +61,130 @@ export const CategorizeTransactionSheet = observer(
       control,
       handleSubmit,
       reset,
+      setValue,
+      watch,
       formState: { isSubmitting },
     } = useForm<CategorizeTransactionFormValues>({
       resolver: zodResolver(categorizeTransactionFormSchema),
       defaultValues: {
         category_id: transaction?.category_id ?? null,
+        category_ids: transaction ? selectedCategoryIds(transaction) : [],
       },
     });
 
+    const { counterparty, flow: desiredFlow } = transaction
+      ? resolveTransactionCounterparty(transaction)
+      : { counterparty: null, flow: "expense" as const };
+
+    const existingRules =
+      transaction && counterparty
+        ? findMatchingAutoCategoryRules({
+            business_id: transaction.business_id,
+            counterparty,
+            flow: desiredFlow,
+          })
+        : [];
+    const hasExistingRules = existingRules.length > 0;
+
+    const [rememberRule, setRememberRule] = useState(false);
+    const [dismissedRuleIds, setDismissedRuleIds] = useState<string[]>([]);
+
     useEffect(() => {
-      if (open) {
-        reset({ category_id: transaction?.category_id ?? null });
-      }
-    }, [open, transaction?.id, transaction?.category_id, reset]);
+      if (!open || !transaction) return;
+      const initialIds = selectedCategoryIds(transaction);
+      const initialPrimary = resolvePrimaryCategoryId({
+        categoryId: transaction.category_id,
+        categoryIds: initialIds,
+      });
+      reset({
+        category_id: initialPrimary,
+        category_ids: initialIds,
+      });
+      setRememberRule(hasExistingRules);
+      setDismissedRuleIds([]);
+    }, [
+      open,
+      transaction?.id,
+      transaction?.category_id,
+      hasExistingRules,
+      reset,
+      transaction,
+    ]);
 
     if (!transaction) return null;
 
-    const desiredFlow =
-      (transaction.type ?? "").toUpperCase() === "CREDIT"
-        ? "income"
-        : "expense";
     const flowCategories = categories.filter(
       (cat) => cat.flow.toLowerCase() === desiredFlow,
     );
     const displayCategories =
       flowCategories.length > 0 ? flowCategories : categories;
 
-    const onSubmit = (values: CategorizeTransactionFormValues) => {
-      setTransactionCategory({
-        transactionId: transaction.id,
-        categoryId: values.category_id,
+    const watchedCategoryId = watch("category_id");
+    const watchedCategoryIds = watch("category_ids") ?? [];
+    const selectedCategory =
+      categories.find((cat) => cat.id === watchedCategoryId) ?? null;
+
+    const dismissedSet = new Set(dismissedRuleIds);
+    const rememberedCategoryIds = rememberRule
+      ? (normalizeCategoryIds({
+          ids: [
+            ...watchedCategoryIds,
+            ...existingRules.map((r) => r.category_id),
+          ].filter((id) => !dismissedSet.has(id)),
+          primaryCategoryId: watchedCategoryId,
+        }) ?? [])
+      : [];
+    const rememberedCategories = rememberedCategoryIds
+      .map((id) => categories.find((cat) => cat.id === id))
+      .filter((cat): cat is NonNullable<typeof cat> => Boolean(cat));
+
+    const toggleCategorySelection = (categoryId: string) => {
+      const exists = watchedCategoryIds.includes(categoryId);
+      const nextIds = exists
+        ? watchedCategoryIds.filter((id) => id !== categoryId)
+        : [...watchedCategoryIds, categoryId];
+      const nextPrimary = resolvePrimaryCategoryId({
+        categoryId:
+          watchedCategoryId === categoryId && exists
+            ? (nextIds[0] ?? null)
+            : (watchedCategoryId ?? categoryId),
+        categoryIds: nextIds,
       });
+      setValue("category_ids", nextIds);
+      setValue("category_id", nextPrimary);
+
+      if (!exists) {
+        setDismissedRuleIds((prev) => prev.filter((id) => id !== categoryId));
+      }
+    };
+
+    const clearAllCategories = () => {
+      setValue("category_ids", []);
+      setValue("category_id", null);
+    };
+
+    const onSubmit = async (values: CategorizeTransactionFormValues) => {
+      setSubmitError(null);
+      const outcome = await runUiAction({
+        fn: () =>
+          categorizeTransactionWithRules({
+            transaction,
+            categoryIds: values.category_ids,
+            primaryCategoryId: values.category_id,
+            rememberRules: rememberRule,
+            rememberedCategoryIds,
+          }),
+        code: "CATEGORIZE_TX_SAVE_FAILED",
+        fallbackMessage:
+          "Could not save transaction category. Please try again.",
+        context: { transactionId: transaction.id },
+      });
+
+      if (!outcome.ok) {
+        setSubmitError(outcome.errorMessage);
+        return;
+      }
+
       onOpenChange(false);
     };
 
@@ -89,70 +196,169 @@ export const CategorizeTransactionSheet = observer(
         snapPointsMode="fit"
         dismissOnSnapToBottom
       >
-        <Sheet.Overlay bg="sheetOverlay" />
-        <Sheet.Handle bg="borderColor" />
+        <Sheet.Overlay bg="background" />
+        <Sheet.Handle bg="border-color" />
         <Sheet.Container
-          bg="sheetSurface"
+          bg="background-hover"
           borderTopLeftRadius={20}
           borderTopRightRadius={20}
-          borderColor="borderColor"
+          borderColor="border-color"
           borderWidth={1}
           p={20}
         >
-          <Sheet.Background bg="sheetSurface" />
+          <Sheet.Background bg="background-hover" />
           <YStack gap={12}>
             <XStack justify="space-between" items="center">
-              <YStack gap={2}>
-                <Text
-                  color="color"
-                  fontSize={18}
-                  fontWeight="700"
-                >
-                  Categorize
+              <YStack gap={2} flex={1}>
+                <Text color="color" fontSize={18} fontWeight="700">
+                  {selectedCategory
+                    ? `Categories · ${selectedCategory.name}`
+                    : "Categorize"}
                 </Text>
-                <Text color="textSecondary" fontSize={13}>
+                <Text color="placeholder-color" fontSize={13}>
                   {desiredFlow === "income"
-                    ? "Select an income category"
-                    : "Select an expense category"}
+                    ? "Select income categories"
+                    : "Select expense categories"}
                 </Text>
               </YStack>
               <Button
                 circular
                 size="sm"
-                bg="surface"
-                borderColor="borderColor"
+                bg="background-hover"
+                borderColor="border-color"
                 borderWidth={1}
                 accessibilityLabel="Close Categorize Sheet"
                 onPress={() => onOpenChange(false)}
               >
-                <Text color="textSecondary" fontWeight="700">
+                <Text color="placeholder-color" fontWeight="700">
                   ✕
                 </Text>
               </Button>
             </XStack>
 
-            <Separator borderColor="borderColor" />
+            <Separator borderColor="border-color" />
+
+            {counterparty ? (
+              <YStack
+                gap={8}
+                p={12}
+                rounded={12}
+                bg="background-hover"
+                borderColor={rememberRule ? "color" : "border-color"}
+                borderWidth={1}
+              >
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityLabel="Auto-categorize future transactions"
+                  accessibilityState={{ checked: rememberRule }}
+                  onPress={() => {
+                    setRememberRule((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        setDismissedRuleIds([]);
+                      }
+                      return next;
+                    });
+                  }}
+                >
+                  <XStack items="center" gap={10}>
+                    <YStack
+                      w={20}
+                      h={20}
+                      rounded={6}
+                      items="center"
+                      justify="center"
+                      bg={rememberRule ? "accent-background" : "transparent"}
+                      borderColor={rememberRule ? "accent-background" : "border-color"}
+                      borderWidth={1.5}
+                    >
+                      {rememberRule ? (
+                        <Text
+                          color="accent-color"
+                          fontSize={12}
+                          fontWeight="800"
+                        >
+                          ✓
+                        </Text>
+                      ) : null}
+                    </YStack>
+                    <YStack flex={1} gap={1}>
+                      <Text color="color" fontSize={14} fontWeight="600">
+                        Auto-categorize future transactions
+                      </Text>
+                      <Text color="placeholder-color" fontSize={12}>
+                        {counterparty}
+                      </Text>
+                    </YStack>
+                  </XStack>
+                </Pressable>
+
+                {rememberRule && rememberedCategories.length > 0 ? (
+                  <YStack gap={6}>
+                    <Text color="placeholder-color" fontSize={12}>
+                      Dismiss categories you do not want to remember
+                    </Text>
+                    <XStack gap={6} flexWrap="wrap">
+                      {rememberedCategories.map((cat) => (
+                        <Pressable
+                          key={cat.id}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Dismiss remembered category ${cat.name}`}
+                          onPress={() =>
+                            setDismissedRuleIds((prev) =>
+                              prev.includes(cat.id) ? prev : [...prev, cat.id],
+                            )
+                          }
+                        >
+                          <XStack
+                            items="center"
+                            gap={6}
+                            px={10}
+                            py={4}
+                            rounded={999}
+                            bg="background-hover"
+                            borderColor="color"
+                            borderWidth={1}
+                          >
+                            <Text color="color" fontSize={12} fontWeight="600">
+                              {cat.name}
+                            </Text>
+                            <Text
+                              color="placeholder-color"
+                              fontSize={11}
+                              fontWeight="700"
+                            >
+                              ✕
+                            </Text>
+                          </XStack>
+                        </Pressable>
+                      ))}
+                    </XStack>
+                  </YStack>
+                ) : null}
+              </YStack>
+            ) : null}
 
             <Controller
               control={control}
-              name="category_id"
-              render={({ field: { value, onChange } }) => (
+              name="category_ids"
+              render={({ field: { value } }) => (
                 <YStack gap={8}>
-                  {value != null ? (
+                  {(value ?? []).length > 0 ? (
                     <Pressable
                       accessibilityRole="button"
-                      onPress={() => onChange(null)}
+                      onPress={clearAllCategories}
                     >
                       <XStack
                         items="center"
                         gap={10}
                         p={10}
                         rounded={10}
-                        bg="surface"
-                        borderColor="borderColor"
+                        bg="background-hover"
+                        borderColor="border-color"
                         borderWidth={1}
                       >
-                        <Text color="textSecondary" fontSize={14}>
+                        <Text color="placeholder-color" fontSize={14}>
                           Clear category
                         </Text>
                       </XStack>
@@ -162,13 +368,13 @@ export const CategorizeTransactionSheet = observer(
                   <ScrollView style={{ maxHeight: 300 }}>
                     <YStack gap={6}>
                       {displayCategories.map((cat) => {
-                        const selected = value === cat.id;
+                        const selected = (value ?? []).includes(cat.id);
                         return (
                           <Pressable
                             key={cat.id}
-                            accessibilityRole="radio"
-                            accessibilityState={{ selected }}
-                            onPress={() => onChange(cat.id)}
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked: selected }}
+                            onPress={() => toggleCategorySelection(cat.id)}
                           >
                             <XStack
                               items="center"
@@ -176,12 +382,8 @@ export const CategorizeTransactionSheet = observer(
                               px={12}
                               py={12}
                               rounded={10}
-                              bg={selected ? "iconBadgeBg" : "surface"}
-                              borderColor={
-                                selected
-                                  ? "color"
-                                  : "borderColor"
-                              }
+                              bg={selected ? "background-hover" : "background-hover"}
+                              borderColor={selected ? "color" : "border-color"}
                               borderWidth={1}
                             >
                               <YStack gap={2}>
@@ -192,10 +394,7 @@ export const CategorizeTransactionSheet = observer(
                                 >
                                   {cat.name}
                                 </Text>
-                                <Text
-                                  color="textSecondary"
-                                  fontSize={12}
-                                >
+                                <Text color="placeholder-color" fontSize={12}>
                                   {cat.essential ? "Essential" : "Optional"}
                                 </Text>
                               </YStack>
@@ -207,7 +406,7 @@ export const CategorizeTransactionSheet = observer(
                                     web: "check",
                                   }}
                                   size={18}
-                                  tintColor={theme.color.val}
+                                  tintColor={theme.color?.val}
                                 />
                               ) : null}
                             </XStack>
@@ -220,27 +419,37 @@ export const CategorizeTransactionSheet = observer(
               )}
             />
 
+            {submitError ? (
+              <Text
+                color="red"
+                fontSize={12}
+                testID="categorize-sheet-submit-error"
+              >
+                {submitError}
+              </Text>
+            ) : null}
+
             <XStack gap={10} pt={4}>
               <Button
                 flex={1}
-                bg="surface"
-                borderColor="borderColor"
+                bg="background-hover"
+                borderColor="border-color"
                 borderWidth={1}
                 onPress={() => onOpenChange(false)}
               >
-                <Text color="textSecondary" fontWeight="600">
+                <Text color="placeholder-color" fontWeight="600">
                   Cancel
                 </Text>
               </Button>
               <Button
                 flex={1}
-                bg="ctaLight"
+                bg="accent-background"
                 disabled={isSubmitting}
                 onPress={() => {
                   void handleSubmit(onSubmit)();
                 }}
               >
-                <Text color="ctaLightText" fontWeight="700">
+                <Text color="accent-color" fontWeight="700">
                   Save Category
                 </Text>
               </Button>

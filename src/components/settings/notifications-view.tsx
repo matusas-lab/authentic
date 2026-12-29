@@ -1,6 +1,11 @@
 import { observer } from "@legendapp/state/react";
 import { SymbolView } from "expo-symbols";
-import { type ComponentProps, type ReactNode, useEffect, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useEffect,
+  useState,
+} from "react";
 import { Pressable } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -21,12 +26,16 @@ import { resolveCategoryIconOption } from "@/models/category_form";
 import { activeBusiness$ } from "@/providers/business_provider";
 import { categoryList$ } from "@/providers/category_provider";
 import {
+  BUSINESS_MEMBER_ROLES,
+  type BusinessMemberRole,
+  DEFAULT_QUICK_CATEGORIZE_ROLES,
   dailySummaryTimeFormatted$,
   notificationSettingsProvider$,
   setDailySummaryEnabled,
   setDailySummaryTime,
   setFailedParseAlertsEnabled,
   setMonthlySummaryEnabled,
+  setNotificationCategorizationRoleEnabled,
   setTransactionAlertsEnabled,
   setWeeklySummaryEnabled,
 } from "@/providers/notification_settings_provider";
@@ -37,10 +46,19 @@ import {
   requestPermissionsIfNeeded,
   sendTestSummaryNotification,
 } from "@/services/notification_service";
+import { openAppSystemSettings, runUiAction } from "@/utils/ui_action_outcome";
 
 export interface NotificationsViewProps {
   readonly onBack: () => void;
 }
+
+const ROLE_LABELS: Record<BusinessMemberRole, string> = {
+  owner: "Owner",
+  admin: "Admin",
+  manager: "Manager / Finance",
+  cashier: "Cashier",
+  viewer: "Viewer",
+};
 
 const SUMMARY_TIME_PRESETS = [
   { hour: 18, minute: 0, label: "6:00 PM" },
@@ -53,7 +71,7 @@ function SectionHeader({ label }: { readonly label: string }) {
   return (
     <Text
       fontFamily="body"
-      color="textSecondary"
+      color="placeholder-color"
       fontSize="1"
       fontWeight="700"
       letterSpacing={0.8}
@@ -88,8 +106,8 @@ function NotificationRowCard({
 }: NotificationRowCardProps) {
   const card = (
     <Card
-      bg="surface"
-      borderColor="borderColor"
+      bg="background-hover"
+      borderColor="border-color"
       borderWidth={1}
       rounded="5"
       p="3.5"
@@ -110,7 +128,7 @@ function NotificationRowCard({
             {title}
           </Text>
           {subtitle ? (
-            <Text fontFamily="body" color="textSecondary" fontSize="2">
+            <Text fontFamily="body" color="placeholder-color" fontSize="2">
               {subtitle}
             </Text>
           ) : null}
@@ -150,7 +168,10 @@ export const NotificationsView = observer(function NotificationsView({
   const [quickSheetFlow, setQuickSheetFlow] = useState<CategoryFlow | null>(
     null,
   );
-  const [testNotice, setTestNotice] = useState<string | null>(null);
+  const [testNotice, setTestNotice] = useState<{
+    readonly message: string;
+    readonly isError: boolean;
+  } | null>(null);
 
   const businessId = activeBusiness?.id ?? DEFAULT_PREAUTH_BUSINESS_ID;
 
@@ -171,8 +192,25 @@ export const NotificationsView = observer(function NotificationsView({
   }, []);
 
   const handleRequestPermission = async () => {
-    const granted = await requestPermissionsIfNeeded();
+    setTestNotice(null);
+    const outcome = await runUiAction({
+      fn: () => requestPermissionsIfNeeded(),
+      category: "notifications",
+      code: "NOTIFICATION_PERMISSION_UI_FAILED",
+      fallbackMessage: "Could not request notification permissions.",
+    });
+    const granted = outcome.ok ? Boolean(outcome.data) : false;
     setPermissionState(granted ? "granted" : "denied");
+    if (!outcome.ok && outcome.errorMessage) {
+      setTestNotice({ message: outcome.errorMessage, isError: true });
+    }
+  };
+
+  const handleOpenSettings = async () => {
+    const outcome = await openAppSystemSettings();
+    if (!outcome.ok && outcome.errorMessage) {
+      setTestNotice({ message: outcome.errorMessage, isError: true });
+    }
   };
 
   const handleCycleSummaryTime = () => {
@@ -187,8 +225,31 @@ export const NotificationsView = observer(function NotificationsView({
   };
 
   const handleSendTestSummary = async (kind: SummaryNotificationKind) => {
-    await sendTestSummaryNotification(kind);
-    setTestNotice(`Sample ${kind} summary sent`);
+    setTestNotice(null);
+    const outcome = await runUiAction({
+      fn: () => sendTestSummaryNotification(kind),
+      category: "notifications",
+      code: "NOTIFICATION_TEST_SUMMARY_FAILED",
+      fallbackMessage: `Could not send sample ${kind} summary notification.`,
+      checkResult: (id) =>
+        id == null
+          ? {
+              errorMessage: `Could not send sample ${kind} summary. Check Android notification settings.`,
+            }
+          : null,
+    });
+    if (!outcome.ok) {
+      setTestNotice({
+        message:
+          outcome.errorMessage ?? `Could not send sample ${kind} summary.`,
+        isError: true,
+      });
+      return;
+    }
+    setTestNotice({
+      message: `Sample ${kind} summary sent`,
+      isError: false,
+    });
   };
 
   const categoryById = new Map(categories.map((c) => [c.id, c]));
@@ -211,7 +272,7 @@ export const NotificationsView = observer(function NotificationsView({
 
   return (
     <SafeAreaView
-      style={{ flex: 1, backgroundColor: theme.background.val }}
+      style={{ flex: 1, backgroundColor: theme.background?.val }}
       testID="notifications-safe-area"
     >
       <YStack flex={1} bg="background">
@@ -233,7 +294,7 @@ export const NotificationsView = observer(function NotificationsView({
                 web: "arrow_back",
               }}
               size={20}
-              tintColor={theme.color.val}
+              tintColor={theme.color?.val}
             />
           </Button>
           <Text
@@ -260,8 +321,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "swap_vert",
                 web: "swap_vert",
               }}
-              iconTint={theme.color.val}
-              iconBg="iconBadgeBg"
+              iconTint={theme.color?.val}
+              iconBg="background-hover"
               title="Transaction alerts"
               subtitle="Notify when a new transaction is detected"
               trailing={
@@ -282,8 +343,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "feedback",
                 web: "feedback",
               }}
-              iconTint={theme.warning.val}
-              iconBg="warningBadgeBg"
+              iconTint={theme.orange?.val}
+              iconBg="background-hover"
               title="Failed parsing review"
               subtitle="Ask whether an unparsed registered-bank message was a transaction"
               trailing={
@@ -308,8 +369,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "arrow_downward",
                 web: "arrow_downward",
               }}
-              iconTint={theme.income.val}
-              iconBg="incomeBadgeBg"
+              iconTint={theme["income"]?.val}
+              iconBg="background-hover"
               title="Income categories"
               onPress={() => setQuickSheetFlow("income")}
               testID="notif-quick-income-row"
@@ -321,12 +382,12 @@ export const NotificationsView = observer(function NotificationsView({
                     web: "chevron_right",
                   }}
                   size={16}
-                  tintColor={theme.textSecondary.val}
+                  tintColor={theme["placeholder-color"]?.val}
                 />
               }
             >
               {selectedIncomeCats.length === 0 ? (
-                <Text fontFamily="body" color="textSecondary" fontSize="2">
+                <Text fontFamily="body" color="placeholder-color" fontSize="2">
                   Tap to choose up to 3 income categories
                 </Text>
               ) : (
@@ -340,15 +401,15 @@ export const NotificationsView = observer(function NotificationsView({
                         gap="1.5"
                         px="2.5"
                         py="1"
-                        rounded="pill"
+                        rounded={999}
                         bg="background"
-                        borderColor="borderColor"
+                        borderColor="border-color"
                         borderWidth={1}
                       >
                         <SymbolView
                           name={iconOpt.icon}
                           size={12}
-                          tintColor={theme.color.val}
+                          tintColor={theme.color?.val}
                         />
                         <Text
                           fontFamily="body"
@@ -371,8 +432,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "arrow_upward",
                 web: "arrow_upward",
               }}
-              iconTint={theme.expense.val}
-              iconBg="expenseBadgeBg"
+              iconTint={theme.red?.val}
+              iconBg="background-hover"
               title="Expense categories"
               onPress={() => setQuickSheetFlow("expense")}
               testID="notif-quick-expense-row"
@@ -384,12 +445,12 @@ export const NotificationsView = observer(function NotificationsView({
                     web: "chevron_right",
                   }}
                   size={16}
-                  tintColor={theme.textSecondary.val}
+                  tintColor={theme["placeholder-color"]?.val}
                 />
               }
             >
               {selectedExpenseCats.length === 0 ? (
-                <Text fontFamily="body" color="textSecondary" fontSize="2">
+                <Text fontFamily="body" color="placeholder-color" fontSize="2">
                   Tap to choose up to 3 expense categories
                 </Text>
               ) : (
@@ -403,15 +464,15 @@ export const NotificationsView = observer(function NotificationsView({
                         gap="1.5"
                         px="2.5"
                         py="1"
-                        rounded="pill"
+                        rounded={999}
                         bg="background"
-                        borderColor="borderColor"
+                        borderColor="border-color"
                         borderWidth={1}
                       >
                         <SymbolView
                           name={iconOpt.icon}
                           size={12}
-                          tintColor={theme.color.val}
+                          tintColor={theme.color?.val}
                         />
                         <Text
                           fontFamily="body"
@@ -427,6 +488,65 @@ export const NotificationsView = observer(function NotificationsView({
                 </XStack>
               )}
             </NotificationRowCard>
+
+            <Card
+              bg="background-hover"
+              borderColor="border-color"
+              borderWidth={1}
+              rounded="4"
+              p="3.5"
+              gap="3"
+            >
+              <YStack gap="0.5">
+                <Text
+                  fontFamily="body"
+                  color="color"
+                  fontSize="4"
+                  fontWeight="600"
+                >
+                  Who sees notification categories
+                </Text>
+                <Text fontFamily="body" color="placeholder-color" fontSize="2">
+                  Enabled for Owners by default; toggle roles allowed to view
+                  and quick-categorize from alerts
+                </Text>
+              </YStack>
+              <YStack gap="2">
+                {BUSINESS_MEMBER_ROLES.map((role) => {
+                  const allowedRoles =
+                    settings.quickCategorizeAllowedRoles ??
+                    DEFAULT_QUICK_CATEGORIZE_ROLES;
+                  const checked = allowedRoles.includes(role);
+                  return (
+                    <XStack
+                      key={role}
+                      items="center"
+                      justify="space-between"
+                      py="1"
+                    >
+                      <Text
+                        fontFamily="body"
+                        color="color"
+                        fontSize="3"
+                        fontWeight="500"
+                      >
+                        {ROLE_LABELS[role]}
+                      </Text>
+                      <Switch
+                        size="$3"
+                        checked={checked}
+                        onCheckedChange={(next) =>
+                          setNotificationCategorizationRoleEnabled(role, next)
+                        }
+                        testID={`notif-role-switch-${role}`}
+                      >
+                        <Switch.Thumb animation="quick" />
+                      </Switch>
+                    </XStack>
+                  );
+                })}
+              </YStack>
+            </Card>
           </YStack>
 
           {/* SPENDING SUMMARIES */}
@@ -438,7 +558,7 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "article",
                 web: "article",
               }}
-              iconTint={theme.info.val}
+              iconTint={theme.blue?.val}
               iconBg="infoBadgeBg"
               title="Daily summary"
               subtitle="Daily 'Today's spending' notification"
@@ -460,8 +580,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "view_week",
                 web: "view_week",
               }}
-              iconTint={theme.warning.val}
-              iconBg="warningBadgeBg"
+              iconTint={theme.orange?.val}
+              iconBg="background-hover"
               title="Weekly summary"
               subtitle="Weekly 'Last week's spending' notification"
               trailing={
@@ -482,8 +602,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "calendar_month",
                 web: "calendar_month",
               }}
-              iconTint={theme.income.val}
-              iconBg="incomeBadgeBg"
+              iconTint={theme["income"]?.val}
+              iconBg="background-hover"
               title="Monthly summary"
               subtitle="Monthly 'Last month's spending' notification"
               trailing={
@@ -504,8 +624,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "schedule",
                 web: "schedule",
               }}
-              iconTint={theme.color.val}
-              iconBg="iconBadgeBg"
+              iconTint={theme.color?.val}
+              iconBg="background-hover"
               title="Summary time"
               subtitle={`${formattedDailyTime} shared for all summaries`}
               onPress={handleCycleSummaryTime}
@@ -518,8 +638,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "notification_add",
                 web: "notification_add",
               }}
-              iconTint={theme.income.val}
-              iconBg="incomeBadgeBg"
+              iconTint={theme["income"]?.val}
+              iconBg="background-hover"
               title="Send test daily summary"
               subtitle="Send a sample daily summary notification now"
               onPress={() => void handleSendTestSummary("daily")}
@@ -532,8 +652,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "notification_add",
                 web: "notification_add",
               }}
-              iconTint={theme.warning.val}
-              iconBg="warningBadgeBg"
+              iconTint={theme.orange?.val}
+              iconBg="background-hover"
               title="Send test weekly summary"
               subtitle="Send a sample weekly summary notification now"
               onPress={() => void handleSendTestSummary("weekly")}
@@ -546,8 +666,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "notification_add",
                 web: "notification_add",
               }}
-              iconTint={theme.textSecondary.val}
-              iconBg="iconBadgeBg"
+              iconTint={theme["placeholder-color"]?.val}
+              iconBg="background-hover"
               title="Send test monthly summary"
               subtitle="Send a sample monthly summary notification now"
               onPress={() => void handleSendTestSummary("monthly")}
@@ -557,11 +677,11 @@ export const NotificationsView = observer(function NotificationsView({
             {testNotice ? (
               <Text
                 fontFamily="body"
-                color="income"
+                color={testNotice.isError ? "red" : "green-500"}
                 fontSize="2"
                 testID="notif-test-feedback"
               >
-                {testNotice}
+                {testNotice.message}
               </Text>
             ) : null}
           </YStack>
@@ -576,14 +696,32 @@ export const NotificationsView = observer(function NotificationsView({
                 web: "notifications_active",
               }}
               iconTint={
-                permissionState === "granted" ? theme.income.val : theme.color.val
+                permissionState === "granted"
+                  ? theme["income"]?.val
+                  : theme.color?.val
               }
-              iconBg="iconBadgeBg"
+              iconBg="background-hover"
               title="Request permission"
               subtitle={permissionSubtitle}
               onPress={() => void handleRequestPermission()}
               testID="notif-enable-permission-button"
             />
+
+            {permissionState === "denied" ? (
+              <NotificationRowCard
+                icon={{
+                  ios: "gearshape.fill",
+                  android: "settings",
+                  web: "settings",
+                }}
+                iconTint={theme.orange?.val}
+                iconBg="background-hover"
+                title="Open device notification settings"
+                subtitle="Enable Authentic notifications in Android Settings if prompts are blocked"
+                onPress={() => void handleOpenSettings()}
+                testID="notif-open-settings-button"
+              />
+            ) : null}
 
             <NotificationRowCard
               icon={{
@@ -591,8 +729,8 @@ export const NotificationsView = observer(function NotificationsView({
                 android: "battery_charging_full",
                 web: "battery_charging_full",
               }}
-              iconTint={theme.income.val}
-              iconBg="incomeBadgeBg"
+              iconTint={theme["income"]?.val}
+              iconBg="background-hover"
               title="Battery optimization"
               subtitle="Exclude from battery optimization to ensure background notifications are delivered"
             />

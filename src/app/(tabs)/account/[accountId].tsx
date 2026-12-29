@@ -10,7 +10,7 @@ export default function AccountDetailScreen() {
   const accountId = typeof params.accountId === "string" ? params.accountId : "";
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background.val }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background?.val }}>
       <AccountDetailPage
         accountId={accountId}
         onBack={() => router.back()}

@@ -1,6 +1,15 @@
 import { observer } from "@legendapp/state/react";
 import { SymbolView } from "expo-symbols";
-import { Button, Card, ScrollView, Separator, Text, XStack, YStack, useTheme } from "tamagui";
+import {
+  Button,
+  Card,
+  ScrollView,
+  Separator,
+  Text,
+  XStack,
+  YStack,
+  useTheme,
+} from "tamagui";
 
 import type { Transaction } from "@/models/transaction";
 import { calendarMode$ } from "@/providers/business_provider";
@@ -40,8 +49,8 @@ const TransactionAuditCard = observer(function TransactionAuditCard({
 
   return (
     <Card
-      bg="surface"
-      borderColor="borderColor"
+      bg="background-hover"
+      borderColor="border-color"
       borderWidth={1}
       p={14}
       gap={10}
@@ -58,7 +67,7 @@ const TransactionAuditCard = observer(function TransactionAuditCard({
           {counterparty}
         </Text>
         <Text
-          color={isCredit ? "income" : "expense"}
+          color={isCredit ? "green-500" : "red"}
           fontSize={14}
           fontWeight="700"
         >
@@ -68,55 +77,55 @@ const TransactionAuditCard = observer(function TransactionAuditCard({
 
       <XStack gap={6} flexWrap="wrap">
         <XStack
-          bg="sheetSurface"
-          borderColor="borderColor"
+          bg="background-hover"
+          borderColor="border-color"
           borderWidth={1}
           px={8}
           py={3}
           rounded={999}
         >
-          <Text color="textSecondary" fontSize={11} fontWeight="600">
+          <Text color="placeholder-color" fontSize={11} fontWeight="600">
             {(tx.type ?? "UNKNOWN").toUpperCase()}
           </Text>
         </XStack>
         {txDate ? (
           <XStack
-            bg="sheetSurface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             px={8}
             py={3}
             rounded={999}
           >
-            <Text color="textSecondary" fontSize={11}>
+            <Text color="placeholder-color" fontSize={11}>
               {formatCalendarDate(txDate, calendarMode)}
             </Text>
           </XStack>
         ) : null}
         {tx.current_balance != null ? (
           <XStack
-            bg="sheetSurface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             px={8}
             py={3}
             rounded={999}
           >
-            <Text color="textSecondary" fontSize={11}>
+            <Text color="placeholder-color" fontSize={11}>
               {`Balance ${formatCurrency(tx.current_balance)}`}
             </Text>
           </XStack>
         ) : null}
         {tx.owner_account_number ? (
           <XStack
-            bg="sheetSurface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             px={8}
             py={3}
             rounded={999}
           >
-            <Text color="textSecondary" fontSize={11}>
+            <Text color="placeholder-color" fontSize={11}>
               {`Owner ${tx.owner_account_number}`}
             </Text>
           </XStack>
@@ -124,10 +133,10 @@ const TransactionAuditCard = observer(function TransactionAuditCard({
       </XStack>
 
       <YStack gap={4}>
-        <Text color="textSecondary" fontSize={12}>
+        <Text color="placeholder-color" fontSize={12}>
           {`Reference: ${tx.reference ?? "N/A"}`}
         </Text>
-        <Text color="textMuted" fontSize={11} numberOfLines={3}>
+        <Text color="placeholder-color" fontSize={11} numberOfLines={3}>
           {`SMS source: ${sourceSms?.body ?? tx.source_message_id ?? "Unavailable"}`}
         </Text>
       </YStack>
@@ -140,9 +149,9 @@ export function AccountReparseResultPage({
   onBack,
 }: AccountReparseResultPageProps) {
   const theme = useTheme();
-  const { result } = summary;
-  const imported = result.importedTransactionDetails;
-  const removed = result.removedDuplicateTransactionDetails;
+  const { outcome } = summary;
+  const imported = outcome.importedTransactionDetails;
+  const removed = outcome.removedDuplicateTransactionDetails;
   const bankLabel = getBankShortLabel(summary.bankId);
 
   return (
@@ -151,8 +160,8 @@ export function AccountReparseResultPage({
         <Button
           circular
           size="sm"
-          bg="surface"
-          borderColor="borderColor"
+          bg="background-hover"
+          borderColor="border-color"
           borderWidth={1}
           accessibilityLabel="Back from Reparse details"
           onPress={onBack}
@@ -164,14 +173,10 @@ export function AccountReparseResultPage({
               web: "arrow_back",
             }}
             size={18}
-            tintColor={theme.color.val}
+            tintColor={theme.color?.val}
           />
         </Button>
-        <Text
-          color="color"
-          fontSize={18}
-          fontWeight="700"
-        >
+        <Text color="color" fontSize={18} fontWeight="700">
           Reparse details
         </Text>
       </XStack>
@@ -179,25 +184,31 @@ export function AccountReparseResultPage({
       <ScrollView flex={1} showsVerticalScrollIndicator={false}>
         <YStack gap={16} pb={24}>
           <Card
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             p={16}
             gap={10}
             rounded={14}
           >
             <Text
-              color="color"
+              color={
+                outcome.permissionDenied || outcome.errorMessage
+                  ? "orange"
+                  : "color"
+              }
               fontSize={15}
               fontWeight="700"
             >
-              {result.errorMessage
-                ? result.errorMessage
-                : `Reparsed ${summary.selectionCount} ${summary.selectionCount === 1 ? "selection" : "selections"}. ${result.importedTransactions} imported, ${result.removedDuplicateTransactions} duplicates removed.`}
+              {outcome.errorMessage
+                ? outcome.errorMessage
+                : outcome.permissionDenied
+                  ? "SMS permission is required to reparse bank messages."
+                  : `Reparsed ${summary.selectionCount} ${summary.selectionCount === 1 ? "selection" : "selections"}. ${outcome.importedTransactions} imported, ${outcome.removedDuplicateTransactions} duplicates removed.`}
             </Text>
-            <Separator borderColor="borderColor" />
+            <Separator borderColor="border-color" />
             <XStack justify="space-between">
-              <Text color="textSecondary" fontSize={12}>
+              <Text color="placeholder-color" fontSize={12}>
                 Account
               </Text>
               <Text color="color" fontSize={12} fontWeight="600">
@@ -205,7 +216,7 @@ export function AccountReparseResultPage({
               </Text>
             </XStack>
             <XStack justify="space-between">
-              <Text color="textSecondary" fontSize={12}>
+              <Text color="placeholder-color" fontSize={12}>
                 Completed
               </Text>
               <Text color="color" fontSize={12} fontWeight="600">
@@ -213,66 +224,54 @@ export function AccountReparseResultPage({
               </Text>
             </XStack>
             <XStack justify="space-between">
-              <Text color="textSecondary" fontSize={12}>
+              <Text color="placeholder-color" fontSize={12}>
                 Scanned / Parsed
               </Text>
               <Text color="color" fontSize={12} fontWeight="600">
-                {`${result.scannedMessages} / ${result.parsedMessages}`}
+                {`${outcome.scannedMessages} / ${outcome.parsedMessages}`}
               </Text>
             </XStack>
           </Card>
 
           <YStack gap={8}>
-            <Text
-              color="color"
-              fontSize={15}
-              fontWeight="700"
-            >
+            <Text color="color" fontSize={15} fontWeight="700">
               {`Imported (${imported.length})`}
             </Text>
             {imported.length === 0 ? (
               <Card
-                bg="surface"
-                borderColor="borderColor"
+                bg="background-hover"
+                borderColor="border-color"
                 borderWidth={1}
                 p={16}
                 rounded={12}
               >
-                <Text color="textSecondary" fontSize={13}>
+                <Text color="placeholder-color" fontSize={13}>
                   No new transactions imported.
                 </Text>
               </Card>
             ) : (
-              imported.map((tx) => (
-                <TransactionAuditCard key={tx.id} tx={tx} />
-              ))
+              imported.map((tx) => <TransactionAuditCard key={tx.id} tx={tx} />)
             )}
           </YStack>
 
           <YStack gap={8}>
-            <Text
-              color="color"
-              fontSize={15}
-              fontWeight="700"
-            >
+            <Text color="color" fontSize={15} fontWeight="700">
               {`Removed duplicates (${removed.length})`}
             </Text>
             {removed.length === 0 ? (
               <Card
-                bg="surface"
-                borderColor="borderColor"
+                bg="background-hover"
+                borderColor="border-color"
                 borderWidth={1}
                 p={16}
                 rounded={12}
               >
-                <Text color="textSecondary" fontSize={13}>
+                <Text color="placeholder-color" fontSize={13}>
                   No duplicate transactions removed.
                 </Text>
               </Card>
             ) : (
-              removed.map((tx) => (
-                <TransactionAuditCard key={tx.id} tx={tx} />
-              ))
+              removed.map((tx) => <TransactionAuditCard key={tx.id} tx={tx} />)
             )}
           </YStack>
         </YStack>

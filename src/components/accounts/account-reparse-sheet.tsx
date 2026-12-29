@@ -7,7 +7,6 @@ import {
   Button,
   Card,
   Checkbox,
-  Input,
   ScrollView,
   Separator,
   Sheet,
@@ -16,6 +15,7 @@ import {
   XStack,
   YStack, useTheme } from "tamagui";
 
+import { TamaguiDatePicker } from "@/components/ui/date-picker";
 import type { Account } from "@/models/account";
 import {
   type AccountReparseFormValues,
@@ -107,17 +107,17 @@ export function AccountReparseSheet({
       snapPoints={[88]}
       dismissOnSnapToBottom
     >
-      <Sheet.Overlay bg="sheetOverlay" />
-      <Sheet.Handle bg="borderColor" />
+      <Sheet.Overlay bg="background" />
+      <Sheet.Handle bg="border-color" />
       <Sheet.Container
-        bg="sheetSurface"
+        bg="background-hover"
         borderTopLeftRadius={20}
         borderTopRightRadius={20}
-        borderColor="borderColor"
+        borderColor="border-color"
         borderWidth={1}
         p={20}
       >
-        <Sheet.Background bg="sheetSurface" />
+        <Sheet.Background bg="background-hover" />
         <YStack flex={1} gap={14}>
           <XStack justify="space-between" items="center" gap={12}>
             <YStack flex={1} gap={2}>
@@ -128,26 +128,26 @@ export function AccountReparseSheet({
               >
                 Reparse accounts
               </Text>
-              <Text color="textSecondary" fontSize={13}>
+              <Text color="placeholder-color" fontSize={13}>
                 {`${bankLabel} • ${selectedKeys.length}/${totalSelectableCount} selected`}
               </Text>
             </YStack>
             <Button
               circular
               size="sm"
-              bg="surface"
-              borderColor="borderColor"
+              bg="background-hover"
+              borderColor="border-color"
               borderWidth={1}
               accessibilityLabel="Close Reparse Sheet"
               onPress={() => onOpenChange(false)}
             >
-              <Text color="textSecondary" fontWeight="700">
+              <Text color="placeholder-color" fontWeight="700">
                 ✕
               </Text>
             </Button>
           </XStack>
 
-          <Separator borderColor="borderColor" />
+          <Separator borderColor="border-color" />
 
           <ScrollView flex={1} showsVerticalScrollIndicator={false}>
             <YStack gap={16} pb={12}>
@@ -155,7 +155,7 @@ export function AccountReparseSheet({
               <YStack gap={8}>
                 <XStack justify="space-between" items="center">
                   <Text
-                    color="textSecondary"
+                    color="placeholder-color"
                     fontSize={12}
                     fontWeight="700"
                   >
@@ -170,7 +170,7 @@ export function AccountReparseSheet({
                     }
                   >
                     <Text
-                      color="textSecondary"
+                      color="placeholder-color"
                       fontSize={12}
                       fontWeight="600"
                     >
@@ -189,11 +189,11 @@ export function AccountReparseSheet({
                       onPress={() => toggleAccountKey(acc.id)}
                     >
                       <Card
-                        bg="surface"
+                        bg="background-hover"
                         borderColor={
                           checked
                             ? "color"
-                            : "borderColor"
+                            : "border-color"
                         }
                         borderWidth={1}
                         p={12}
@@ -203,18 +203,18 @@ export function AccountReparseSheet({
                           <Checkbox
                             size="md"
                             checked={checked}
-                            bg={checked ? "ctaLight" : "transparent"}
+                            bg={checked ? "accent-background" : "transparent"}
                             borderColor={
                               checked
-                                ? "ctaLight"
-                                : "textMuted"
+                                ? "accent-background"
+                                : "placeholder-color"
                             }
                             borderWidth={1.5}
                             onCheckedChange={() => toggleAccountKey(acc.id)}
                           >
                             <Checkbox.Indicator>
                               <Text
-                                color="ctaLightText"
+                                color="accent-color"
                                 fontSize={13}
                                 fontWeight="900"
                               >
@@ -231,7 +231,7 @@ export function AccountReparseSheet({
                               {acc.account_holder_name}
                             </Text>
                             <Text
-                              color="textSecondary"
+                              color="placeholder-color"
                               fontSize={12}
                             >
                               {acc.account_match_key ||
@@ -252,11 +252,11 @@ export function AccountReparseSheet({
                   onPress={() => toggleAccountKey(OTHER_TRANSACTIONS_KEY)}
                 >
                   <Card
-                    bg="surface"
+                    bg="background-hover"
                     borderColor={
                       selectedKeys.includes(OTHER_TRANSACTIONS_KEY)
                         ? "color"
-                        : "borderColor"
+                        : "border-color"
                     }
                     borderWidth={1}
                     p={12}
@@ -268,13 +268,13 @@ export function AccountReparseSheet({
                         checked={selectedKeys.includes(OTHER_TRANSACTIONS_KEY)}
                         bg={
                           selectedKeys.includes(OTHER_TRANSACTIONS_KEY)
-                            ? "ctaLight"
+                            ? "accent-background"
                             : "transparent"
                         }
                         borderColor={
                           selectedKeys.includes(OTHER_TRANSACTIONS_KEY)
-                            ? "ctaLight"
-                            : "textMuted"
+                            ? "accent-background"
+                            : "placeholder-color"
                         }
                         borderWidth={1.5}
                         onCheckedChange={() =>
@@ -283,7 +283,7 @@ export function AccountReparseSheet({
                       >
                         <Checkbox.Indicator>
                           <Text
-                            color="ctaLightText"
+                            color="accent-color"
                             fontSize={13}
                             fontWeight="900"
                           >
@@ -299,7 +299,7 @@ export function AccountReparseSheet({
                         >
                           Other transactions
                         </Text>
-                        <Text color="textSecondary" fontSize={12}>
+                        <Text color="placeholder-color" fontSize={12}>
                           {unmatchedCount > 0
                             ? `${unmatchedCount} unassigned messages`
                             : "Unassigned bank SMS messages"}
@@ -310,7 +310,7 @@ export function AccountReparseSheet({
                 </Pressable>
 
                 {errors.selectedAccountKeys?.message ? (
-                  <Text color="expense" fontSize={12}>
+                  <Text color="red" fontSize={12}>
                     {errors.selectedAccountKeys.message}
                   </Text>
                 ) : null}
@@ -319,7 +319,7 @@ export function AccountReparseSheet({
               {/* Actions Section */}
               <YStack gap={8}>
                 <Text
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize={12}
                   fontWeight="700"
                 >
@@ -350,8 +350,8 @@ export function AccountReparseSheet({
                     name={item.name}
                     render={({ field: { value, onChange } }) => (
                       <Card
-                        bg="surface"
-                        borderColor="borderColor"
+                        bg="background-hover"
+                        borderColor="border-color"
                         borderWidth={1}
                         p={12}
                         rounded={12}
@@ -370,7 +370,7 @@ export function AccountReparseSheet({
                               {item.label}
                             </Text>
                             <Text
-                              color="textSecondary"
+                              color="placeholder-color"
                               fontSize={12}
                             >
                               {item.subtitle}
@@ -393,7 +393,7 @@ export function AccountReparseSheet({
               {/* Start Date Section */}
               <YStack gap={8}>
                 <Text
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize={12}
                   fontWeight="700"
                 >
@@ -404,8 +404,8 @@ export function AccountReparseSheet({
                   onPress={() => setDatePickerExpanded((prev) => !prev)}
                 >
                   <Card
-                    bg="surface"
-                    borderColor="borderColor"
+                    bg="background-hover"
+                    borderColor="border-color"
                     borderWidth={1}
                     p={12}
                     rounded={12}
@@ -431,7 +431,7 @@ export function AccountReparseSheet({
                             : "expand_more",
                         }}
                         size={16}
-                        tintColor={theme.textSecondary.val}
+                        tintColor={theme["placeholder-color"]?.val}
                       />
                     </XStack>
                   </Card>
@@ -450,10 +450,10 @@ export function AccountReparseSheet({
                             size="sm"
                             bg={
                               active
-                                ? "ctaLight"
-                                : "surface"
+                                ? "accent-background"
+                                : "background-hover"
                             }
-                            borderColor="borderColor"
+                            borderColor="border-color"
                             borderWidth={1}
                             onPress={() =>
                               setValue("startDatePreset", preset, {
@@ -464,7 +464,7 @@ export function AccountReparseSheet({
                             <Text
                               color={
                                 active
-                                  ? "ctaLightText"
+                                  ? "accent-color"
                                   : "color"
                               }
                               fontSize={12}
@@ -482,18 +482,16 @@ export function AccountReparseSheet({
                         name="customStartDate"
                         render={({ field: { value, onChange } }) => (
                           <YStack gap={4}>
-                            <Input
-                              bg="surface"
-                              borderColor="borderColor"
-                              borderWidth={1}
-                              color="color"
+                            <TamaguiDatePicker
+                              mode="date"
+                              value={value ?? ""}
+                              onChange={onChange}
                               placeholder="YYYY-MM-DD"
-                              placeholderTextColor="textSecondary"
-                              value={value}
-                              onChangeText={onChange}
+                              hasError={Boolean(errors.customStartDate)}
+                              accessibilityLabel="Custom start date"
                             />
                             {errors.customStartDate?.message ? (
-                              <Text color="expense" fontSize={12}>
+                              <Text color="red" fontSize={12}>
                                 {errors.customStartDate.message}
                               </Text>
                             ) : null}
@@ -510,12 +508,12 @@ export function AccountReparseSheet({
           <XStack gap={10} pt={4}>
             <Button
               flex={1}
-              bg="surface"
-              borderColor="borderColor"
+              bg="background-hover"
+              borderColor="border-color"
               borderWidth={1}
               onPress={() => onOpenChange(false)}
             >
-              <Text color="textSecondary" fontWeight="600">
+              <Text color="placeholder-color" fontWeight="600">
                 Cancel
               </Text>
             </Button>
@@ -523,8 +521,8 @@ export function AccountReparseSheet({
               flex={1}
               bg={
                 selectedKeys.length > 0
-                  ? "ctaLight"
-                  : "surface"
+                  ? "accent-background"
+                  : "background-hover"
               }
               disabled={selectedKeys.length === 0 || isSubmitting}
               onPress={() => {
@@ -536,8 +534,8 @@ export function AccountReparseSheet({
               <Text
                 color={
                   selectedKeys.length > 0
-                    ? "ctaLightText"
-                    : "textMuted"
+                    ? "accent-color"
+                    : "placeholder-color"
                 }
                 fontWeight="700"
               >

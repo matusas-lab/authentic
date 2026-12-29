@@ -95,17 +95,17 @@ export function AccountActionsSheet({
       snapPointsMode="fit"
       dismissOnSnapToBottom
     >
-      <Sheet.Overlay bg="sheetOverlay" />
-      <Sheet.Handle bg="borderColor" />
+      <Sheet.Overlay bg="background" />
+      <Sheet.Handle bg="border-color" />
       <Sheet.Container
-        bg="sheetSurface"
+        bg="background-hover"
         borderTopLeftRadius={20}
         borderTopRightRadius={20}
-        borderColor="borderColor"
+        borderColor="border-color"
         borderWidth={1}
         p={20}
       >
-        <Sheet.Background bg="sheetSurface" />
+        <Sheet.Background bg="background-hover" />
         <YStack gap={12}>
           <YStack gap={2}>
             <Text
@@ -115,12 +115,12 @@ export function AccountActionsSheet({
             >
               {accountLabel}
             </Text>
-            <Text color="textSecondary" fontSize={13}>
+            <Text color="placeholder-color" fontSize={13}>
               {holderLabel}
             </Text>
           </YStack>
 
-          <Separator borderColor="borderColor" />
+          <Separator borderColor="border-color" />
 
           {confirmingRemove ? (
             <YStack gap={12} py={4}>
@@ -131,29 +131,29 @@ export function AccountActionsSheet({
               >
                 Remove {account.account_number_masked}?
               </Text>
-              <Text color="textSecondary" fontSize={13}>
+              <Text color="placeholder-color" fontSize={13}>
                 This removes the account registration from this device. Existing
                 transactions remain in your ledger.
               </Text>
               <XStack gap={10}>
                 <Button
                   flex={1}
-                  bg="surface"
-                  borderColor="borderColor"
+                  bg="background-hover"
+                  borderColor="border-color"
                   borderWidth={1}
                   onPress={() => setConfirmingRemove(false)}
                 >
-                  <Text color="textSecondary" fontWeight="600">
+                  <Text color="placeholder-color" fontWeight="600">
                     Cancel
                   </Text>
                 </Button>
                 <Button
                   flex={1}
                   accessibilityLabel="Confirm Remove Account"
-                  bg="expense"
+                  bg="red"
                   onPress={handleConfirmRemove}
                 >
-                  <Text color="expenseText" fontWeight="700">
+                  <Text color="white" fontWeight="700">
                     Confirm Remove
                   </Text>
                 </Button>
@@ -206,7 +206,7 @@ export function AccountActionsSheet({
                     disabled={account.is_default || bankAccountCount <= 1}
                     onPress={handleSetDefault}
                   />
-                  <Separator borderColor="borderColor" my={4} />
+                  <Separator borderColor="border-color" my={4} />
                   <ActionRow
                     label="Remove Account"
                     tone="danger"
@@ -234,9 +234,9 @@ function ActionRow({
   readonly onPress: () => void;
 }) {
   const color = disabled
-    ? "textMuted"
+    ? "placeholder-color"
     : tone === "danger"
-      ? "expense"
+      ? "red"
       : "color";
 
   return (

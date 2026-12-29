@@ -7,7 +7,6 @@ import {
   Button,
   Card,
   ScrollView,
-  Separator,
   Sheet,
   Text,
   XStack,
@@ -48,7 +47,7 @@ export interface BankDetailViewProps {
   readonly onOpenAccountTransactions?: (account: Account) => void;
   readonly onOpenAccountReparse?: (account: Account) => void;
   readonly onOpenBankReparse?: (bankId: number) => void;
-  readonly ports?: { readonly inboxReader?: SmsIngestionPorts["inboxReader"] };
+  readonly ports?: SmsIngestionPorts;
 }
 
 export const BankDetailView = observer(function BankDetailView({
@@ -80,6 +79,7 @@ export const BankDetailView = observer(function BankDetailView({
     stage: string;
     progress: number;
   } | null>(null);
+  const [reparseError, setReparseError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!snapshot) {
@@ -122,15 +122,14 @@ export const BankDetailView = observer(function BankDetailView({
 
   const handleExecuteReparse = async (values: AccountReparseFormValues) => {
     setReparseSheetOpen(false);
+    setReparseError(null);
     setReparseProgress({ stage: "Starting reparse...", progress: 0 });
     try {
       const summary = await executeAccountReparseSelection({
         bankId,
         accounts: snapshot.accounts.map((d) => d.account),
         values,
-        ports: ports?.inboxReader
-          ? { inboxReader: ports.inboxReader }
-          : undefined,
+        ports,
         onProgress: (stage, progress) => {
           setReparseProgress({ stage, progress });
         },
@@ -139,7 +138,11 @@ export const BankDetailView = observer(function BankDetailView({
       setLastReparseResult(summary);
       router.push("/reparse-result");
     } catch (error) {
-      console.error("Failed to reparse account transactions:", error);
+      setReparseError(
+        error instanceof Error
+          ? error.message
+          : "Failed to reparse account transactions.",
+      );
     } finally {
       setReparseProgress(null);
       logTransactionProviderDiagnostics();
@@ -165,8 +168,8 @@ export const BankDetailView = observer(function BankDetailView({
 
         {/* Horizontal Bank Switcher Strip (Circular Avatars) */}
         <Card
-          bg="surface"
-          borderColor="borderColor"
+          bg="background-hover"
+          borderColor="border-color"
           borderWidth={1}
           p={12}
           rounded={14}
@@ -181,7 +184,7 @@ export const BankDetailView = observer(function BankDetailView({
               >
                 <XStack
                   bg="background"
-                  borderColor="borderColor"
+                  borderColor="border-color"
                   borderWidth={1}
                   rounded={8}
                   px={8}
@@ -195,10 +198,10 @@ export const BankDetailView = observer(function BankDetailView({
                       android: "chevron_left",
                       web: "chevron_left",
                     }}
-                    tintColor={theme.textSecondary.val}
+                    tintColor={theme["placeholder-color"]?.val}
                     size={12}
                   /> */}
-                  <Text color="textSecondary" fontSize={11} fontWeight="600">
+                  <Text color="placeholder-color" fontSize={11} fontWeight="600">
                     All Banks
                   </Text>
                 </XStack>
@@ -219,7 +222,7 @@ export const BankDetailView = observer(function BankDetailView({
                       rounded={999}
                       borderWidth={2}
                       p={2}
-                      borderColor={selected ? "ctaLight" : "transparent"}
+                      borderColor={selected ? "accent-background" : "transparent"}
                     >
                       <BankLogoAvatar
                         bankId={summary.bankId}
@@ -233,6 +236,116 @@ export const BankDetailView = observer(function BankDetailView({
             </XStack>
           </ScrollView>
         </Card>
+
+        {/* Cash Wallet Quick Add Section (Totals parity) */}
+        {snapshot.isCash ? (
+          <YStack gap={10}>
+            <Text color="placeholder-color" fontSize={13} fontWeight="600">
+              Quick add
+            </Text>
+            <XStack gap={12}>
+              <Button
+                flex={1}
+                bg="red"
+                rounded={12}
+                py={12}
+                accessibilityLabel="Cash Wallet Expense"
+                onPress={() => setCashSheetMode("DEBIT")}
+              >
+                <XStack items="center" gap={6}>
+                  <SymbolView
+                    name={{
+                      ios: "minus.circle",
+                      android: "remove_circle_outline",
+                      web: "remove_circle_outline",
+                    }}
+                    size={16}
+                    tintColor={theme.white.val}
+                  />
+                  <Text color="white" fontSize={14} fontWeight="700">
+                    Expense
+                  </Text>
+                </XStack>
+              </Button>
+              <Button
+                flex={1}
+                bg="green-500"
+                rounded={12}
+                py={12}
+                accessibilityLabel="Cash Wallet Income"
+                onPress={() => setCashSheetMode("CREDIT")}
+              >
+                <XStack items="center" gap={6}>
+                  <SymbolView
+                    name={{
+                      ios: "plus.circle",
+                      android: "add_circle_outline",
+                      web: "add_circle_outline",
+                    }}
+                    size={16}
+                    tintColor={theme.white.val}
+                  />
+                  <Text color="white" fontSize={14} fontWeight="700">
+                    Income
+                  </Text>
+                </XStack>
+              </Button>
+            </XStack>
+
+            <XStack gap={12}>
+              <Button
+                flex={1}
+                bg="transparent"
+                borderColor="red"
+                borderWidth={1}
+                rounded={12}
+                py={12}
+                accessibilityLabel="Clear Wallet"
+                onPress={() => setConfirmClearOpen(true)}
+              >
+                <XStack items="center" gap={6}>
+                  <SymbolView
+                    name={{
+                      ios: "trash",
+                      android: "cleaning_services",
+                      web: "cleaning_services",
+                    }}
+                    size={15}
+                    tintColor={theme.red?.val}
+                  />
+                  <Text color="red" fontSize={13} fontWeight="600">
+                    Clear wallet
+                  </Text>
+                </XStack>
+              </Button>
+              <Button
+                flex={1}
+                bg="transparent"
+                borderColor="border-color"
+                borderWidth={1}
+                rounded={12}
+                py={12}
+                accessibilityLabel="Set Amount"
+                onPress={() => setSetAmountOpen(true)}
+              >
+                <XStack items="center" gap={6}>
+                  <SymbolView
+                    name={{
+                      ios: "slider.horizontal.3",
+                      android: "tune",
+                      web: "tune",
+                    }}
+                    size={15}
+                    tintColor={theme.color?.val}
+                  />
+                  <Text color="color" fontSize={13} fontWeight="600">
+                    Set amount
+                  </Text>
+                </XStack>
+              </Button>
+            </XStack>
+          </YStack>
+        ) : null}
 
         {/* Registered Account Cards */}
         <YStack gap={12}>
@@ -249,8 +362,8 @@ export const BankDetailView = observer(function BankDetailView({
             return (
               <Card
                 key={account.id}
-                bg="surface"
-                borderColor="borderColor"
+                bg="background-hover"
+                borderColor="border-color"
                 borderWidth={1}
                 p={16}
                 rounded={14}
@@ -281,13 +394,13 @@ export const BankDetailView = observer(function BankDetailView({
                             android: "more_vert",
                             web: "more_vert",
                           }}
-                          tintColor={theme.textSecondary.val}
+                          tintColor={theme["placeholder-color"]?.val}
                           size={18}
                         />
                       </Pressable>
                     </XStack>
 
-                    <Text color="textSecondary" fontSize={12} fontWeight="500">
+                    <Text color="placeholder-color" fontSize={12} fontWeight="500">
                       {holderLabel}
                     </Text>
 
@@ -295,7 +408,7 @@ export const BankDetailView = observer(function BankDetailView({
                       {account.is_default && !isCash ? (
                         <XStack
                           bg="background"
-                          borderColor="borderColor"
+                          borderColor="border-color"
                           borderWidth={1}
                           px={8}
                           py={3}
@@ -309,11 +422,11 @@ export const BankDetailView = observer(function BankDetailView({
                               android: "check_circle_outline",
                               web: "check_circle_outline",
                             }}
-                            tintColor={theme.textSecondary.val}
+                            tintColor={theme["placeholder-color"]?.val}
                             size={12}
                           />
                           <Text
-                            color="textSecondary"
+                            color="placeholder-color"
                             fontSize={11}
                             fontWeight="600"
                           >
@@ -324,14 +437,14 @@ export const BankDetailView = observer(function BankDetailView({
                       {account.is_dormant ? (
                         <XStack
                           bg="background"
-                          borderColor="borderColor"
+                          borderColor="border-color"
                           borderWidth={1}
                           px={8}
                           py={3}
                           rounded={12}
                         >
                           <Text
-                            color="textMuted"
+                            color="placeholder-color"
                             fontSize={11}
                             fontWeight="600"
                           >
@@ -341,14 +454,14 @@ export const BankDetailView = observer(function BankDetailView({
                       ) : !account.include_in_totals ? (
                         <XStack
                           bg="background"
-                          borderColor="borderColor"
+                          borderColor="border-color"
                           borderWidth={1}
                           px={8}
                           py={3}
                           rounded={12}
                         >
                           <Text
-                            color="textSecondary"
+                            color="placeholder-color"
                             fontSize={11}
                             fontWeight="600"
                           >
@@ -369,7 +482,7 @@ export const BankDetailView = observer(function BankDetailView({
                 <XStack gap={24}>
                   <YStack gap={4}>
                     <Text
-                      color="textSecondary"
+                      color="placeholder-color"
                       fontSize={10}
                       fontWeight="600"
                       letterSpacing={0.8}
@@ -383,7 +496,7 @@ export const BankDetailView = observer(function BankDetailView({
 
                   <YStack gap={4}>
                     <Text
-                      color="textSecondary"
+                      color="placeholder-color"
                       fontSize={10}
                       fontWeight="600"
                       letterSpacing={0.8}
@@ -391,15 +504,15 @@ export const BankDetailView = observer(function BankDetailView({
                       CREDIT & DEBIT
                     </Text>
                     <XStack gap={8} items="center">
-                      <Text color="income" fontSize={13} fontWeight="700">
+                      <Text color="green-500" fontSize={13} fontWeight="700">
                         {showBalance
                           ? `+${formatCurrency(detail.totalCredit)}`
                           : "***"}
                       </Text>
-                      <Text color="textMuted" fontSize={13}>
+                      <Text color="placeholder-color" fontSize={13}>
                         |
                       </Text>
-                      <Text color="expense" fontSize={13} fontWeight="700">
+                      <Text color="red" fontSize={13} fontWeight="700">
                         {showBalance
                           ? `-${formatCurrency(detail.totalDebit)}`
                           : "***"}
@@ -407,70 +520,6 @@ export const BankDetailView = observer(function BankDetailView({
                     </XStack>
                   </YStack>
                 </XStack>
-
-                {isCash ? (
-                  <>
-                    <Separator borderColor="borderColor" />
-                    <XStack gap={8} flexWrap="wrap">
-                      <Button
-                        flex={1}
-                        minW={90}
-                        size="sm"
-                        bg="background"
-                        borderColor="borderColor"
-                        borderWidth={1}
-                        accessibilityLabel="Cash Wallet Expense"
-                        onPress={() => setCashSheetMode("DEBIT")}
-                      >
-                        <Text color="expense" fontSize={12} fontWeight="700">
-                          Expense
-                        </Text>
-                      </Button>
-                      <Button
-                        flex={1}
-                        minW={90}
-                        size="sm"
-                        bg="background"
-                        borderColor="borderColor"
-                        borderWidth={1}
-                        accessibilityLabel="Cash Wallet Income"
-                        onPress={() => setCashSheetMode("CREDIT")}
-                      >
-                        <Text color="income" fontSize={12} fontWeight="700">
-                          Income
-                        </Text>
-                      </Button>
-                      <Button
-                        flex={1}
-                        minW={90}
-                        size="sm"
-                        bg="background"
-                        borderColor="borderColor"
-                        borderWidth={1}
-                        accessibilityLabel="Set Amount"
-                        onPress={() => setSetAmountOpen(true)}
-                      >
-                        <Text color="color" fontSize={12} fontWeight="700">
-                          Set Amount
-                        </Text>
-                      </Button>
-                      <Button
-                        flex={1}
-                        minW={90}
-                        size="sm"
-                        bg="background"
-                        borderColor="borderColor"
-                        borderWidth={1}
-                        accessibilityLabel="Clear Wallet"
-                        onPress={() => setConfirmClearOpen(true)}
-                      >
-                        <Text color="expense" fontSize={12} fontWeight="700">
-                          Clear Wallet
-                        </Text>
-                      </Button>
-                    </XStack>
-                  </>
-                ) : null}
               </Card>
             );
           })}
@@ -479,8 +528,8 @@ export const BankDetailView = observer(function BankDetailView({
         {/* Unmatched / Other Transactions Card */}
         {!snapshot.isCash && snapshot.unmatchedTransactions.length > 0 ? (
           <Card
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             p={16}
             rounded={14}
@@ -492,7 +541,7 @@ export const BankDetailView = observer(function BankDetailView({
                 h={42}
                 rounded={999}
                 bg="background"
-                borderColor="borderColor"
+                borderColor="border-color"
                 borderWidth={1}
                 items="center"
                 justify="center"
@@ -503,7 +552,7 @@ export const BankDetailView = observer(function BankDetailView({
                     android: "help_outline",
                     web: "help_outline",
                   }}
-                  tintColor={theme.textSecondary.val}
+                  tintColor={theme["placeholder-color"]?.val}
                   size={20}
                 />
               </YStack>
@@ -511,7 +560,7 @@ export const BankDetailView = observer(function BankDetailView({
                 <Text color="color" fontSize={16} fontWeight="700">
                   Other transactions
                 </Text>
-                <Text color="textSecondary" fontSize={12}>
+                <Text color="placeholder-color" fontSize={12}>
                   Not assigned to {primaryHolderName ?? bankLabel}
                 </Text>
               </YStack>
@@ -527,7 +576,7 @@ export const BankDetailView = observer(function BankDetailView({
                     android: "add",
                     web: "add",
                   }}
-                  tintColor={theme.textSecondary.val}
+                  tintColor={theme["placeholder-color"]?.val}
                   size={20}
                 />
               </Pressable>
@@ -536,7 +585,7 @@ export const BankDetailView = observer(function BankDetailView({
             <XStack gap={24}>
               <YStack gap={4}>
                 <Text
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize={10}
                   fontWeight="600"
                   letterSpacing={0.8}
@@ -550,7 +599,7 @@ export const BankDetailView = observer(function BankDetailView({
 
               <YStack gap={4}>
                 <Text
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize={10}
                   fontWeight="600"
                   letterSpacing={0.8}
@@ -558,15 +607,15 @@ export const BankDetailView = observer(function BankDetailView({
                   INCOME & EXPENSE
                 </Text>
                 <XStack gap={8} items="center">
-                  <Text color="income" fontSize={13} fontWeight="700">
+                  <Text color="green-500" fontSize={13} fontWeight="700">
                     {showBalance
                       ? `+${formatCurrency(snapshot.unmatchedCredit)}`
                       : "***"}
                   </Text>
-                  <Text color="textMuted" fontSize={13}>
+                  <Text color="placeholder-color" fontSize={13}>
                     |
                   </Text>
-                  <Text color="expense" fontSize={13} fontWeight="700">
+                  <Text color="red" fontSize={13} fontWeight="700">
                     {showBalance
                       ? `-${formatCurrency(snapshot.unmatchedDebit)}`
                       : "***"}
@@ -575,7 +624,7 @@ export const BankDetailView = observer(function BankDetailView({
               </YStack>
             </XStack>
 
-            <Text color="textSecondary" fontSize={12}>
+            <Text color="placeholder-color" fontSize={12}>
               Add the matching account and Authentic will move these
               automatically.
             </Text>
@@ -583,17 +632,32 @@ export const BankDetailView = observer(function BankDetailView({
         ) : null}
 
         {/* Live Reparse Progress Bar */}
+        {reparseError ? (
+          <Card
+            bg="background-hover"
+            borderColor="border-color"
+            borderWidth={1}
+            p={12}
+            rounded={12}
+            testID="bank-detail-reparse-error"
+          >
+            <Text color="orange" fontSize={12} fontWeight="600">
+              {reparseError}
+            </Text>
+          </Card>
+        ) : null}
+
         {reparseProgress ? (
           <Card
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             p={12}
             rounded={12}
             gap={8}
           >
             <XStack justify="space-between" items="center">
-              <Text color="textSecondary" fontSize={12}>
+              <Text color="placeholder-color" fontSize={12}>
                 {reparseProgress.stage}
               </Text>
               <Text color="color" fontSize={12} fontWeight="700">
@@ -603,7 +667,7 @@ export const BankDetailView = observer(function BankDetailView({
             <YStack h={6} rounded={999} bg="background" overflow="hidden">
               <YStack
                 h={6}
-                bg="ctaLight"
+                bg="accent-background"
                 w={`${Math.max(5, Math.min(100, Math.round(reparseProgress.progress * 100)))}%`}
               />
             </YStack>
@@ -616,7 +680,7 @@ export const BankDetailView = observer(function BankDetailView({
             h={48}
             rounded={12}
             bg="transparent"
-            borderColor="borderColor"
+            borderColor="border-color"
             borderWidth={1}
             accessibilityLabel="Reparse accounts"
             disabled={reparseProgress !== null}
@@ -629,7 +693,7 @@ export const BankDetailView = observer(function BankDetailView({
                   android: "refresh",
                   web: "refresh",
                 }}
-                tintColor={theme.color.val}
+                tintColor={theme.color?.val}
                 size={16}
               />
               <Text color="color" fontSize={14} fontWeight="600">
@@ -645,6 +709,7 @@ export const BankDetailView = observer(function BankDetailView({
         <CashTransactionSheet
           open
           mode={cashSheetMode}
+          initialBankId={bankId}
           onOpenChange={(isOpen) => {
             if (!isOpen) setCashSheetMode(null);
           }}
@@ -669,46 +734,46 @@ export const BankDetailView = observer(function BankDetailView({
           snapPointsMode="fit"
           dismissOnSnapToBottom
         >
-          <Sheet.Overlay bg="sheetOverlay" />
-          <Sheet.Handle bg="borderColor" />
+          <Sheet.Overlay bg="background" />
+          <Sheet.Handle bg="border-color" />
           <Sheet.Container
-            bg="sheetSurface"
+            bg="background-hover"
             borderTopLeftRadius={20}
             borderTopRightRadius={20}
-            borderColor="borderColor"
+            borderColor="border-color"
             borderWidth={1}
             p={20}
           >
-            <Sheet.Background bg="sheetSurface" />
+            <Sheet.Background bg="background-hover" />
             <YStack gap={14}>
               <Text color="color" fontSize={18} fontWeight="700">
                 Clear Cash Wallet
               </Text>
-              <Text color="textSecondary" fontSize={13}>
+              <Text color="placeholder-color" fontSize={13}>
                 This will set your cash wallet balance to zero.
               </Text>
               <XStack gap={10}>
                 <Button
                   flex={1}
-                  bg="surface"
-                  borderColor="borderColor"
+                  bg="background-hover"
+                  borderColor="border-color"
                   borderWidth={1}
                   onPress={() => setConfirmClearOpen(false)}
                 >
-                  <Text color="textSecondary" fontWeight="600">
+                  <Text color="placeholder-color" fontWeight="600">
                     Cancel
                   </Text>
                 </Button>
                 <Button
                   flex={1}
                   accessibilityLabel="Confirm Clear Wallet"
-                  bg="expense"
+                  bg="red"
                   onPress={() => {
                     clearCashWallet();
                     setConfirmClearOpen(false);
                   }}
                 >
-                  <Text color="expenseText" fontWeight="700">
+                  <Text color="white" fontWeight="700">
                     Clear
                   </Text>
                 </Button>

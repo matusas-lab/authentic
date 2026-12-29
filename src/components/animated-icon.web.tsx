@@ -3,9 +3,16 @@ import { StyleSheet, View } from 'react-native';
 import Animated, { Keyframe, Easing } from 'react-native-reanimated';
 
 import classes from './animated-icon.module.css';
+import { AuthenticBrandLogo } from './authentic-brand-logo';
 const DURATION = 300;
 
-export function AnimatedSplashOverlay() {
+export interface AnimatedSplashOverlayProps {
+  readonly ready?: boolean;
+}
+
+export function AnimatedSplashOverlay(
+  _props: AnimatedSplashOverlayProps = {}
+) {
   return null;
 }
 
@@ -66,7 +73,7 @@ export function AnimatedIcon() {
       </Animated.View>
 
       <Animated.View style={styles.imageContainer} entering={logoKeyframe.duration(DURATION)}>
-        <Image style={styles.image} source={require('@/assets/images/expo-logo.png')} />
+        <AuthenticBrandLogo size={64} />
       </Animated.View>
     </View>
   );

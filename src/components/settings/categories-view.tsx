@@ -44,8 +44,8 @@ function getCategoryDotColor(category: Category, index: number): string {
 function CountBadge({ count }: { readonly count: number }) {
   return (
     <XStack
-      bg="surface"
-      borderColor="borderColor"
+      bg="background-hover"
+      borderColor="border-color"
       borderWidth={1}
       rounded="2"
       px="2"
@@ -55,7 +55,7 @@ function CountBadge({ count }: { readonly count: number }) {
     >
       <Text
         fontFamily="body"
-        color="textSecondary"
+        color="placeholder-color"
         fontSize="1"
         fontWeight="700"
       >
@@ -86,12 +86,12 @@ function CategoryPill({
         gap="2"
         px="3"
         py="1.5"
-        rounded="pill"
-        bg="surface"
-        borderColor="borderColor"
+        rounded={999}
+        bg="background-hover"
+        borderColor="border-color"
         borderWidth={1}
       >
-        <YStack w="2" h="2" rounded="pill" bg={dotColor as never} />
+        <YStack w="2" h="2" rounded={999} bg={dotColor as never} />
         <Text fontFamily="body" color="color" fontSize="3" fontWeight="600">
           {category.name}
         </Text>
@@ -143,7 +143,7 @@ export const CategoriesView = observer(function CategoriesView({
 
   return (
     <SafeAreaView
-      style={{ flex: 1, backgroundColor: theme.background.val }}
+      style={{ flex: 1, backgroundColor: theme.background?.val }}
       testID="categories-safe-area"
     >
       <YStack flex={1} bg="background">
@@ -165,7 +165,7 @@ export const CategoriesView = observer(function CategoriesView({
                 web: "arrow_back",
               }}
               size={20}
-              tintColor={theme.color.val}
+              tintColor={theme.color?.val}
             />
           </Button>
           <Text
@@ -185,8 +185,8 @@ export const CategoriesView = observer(function CategoriesView({
         >
           {/* Segmented Flow Switcher */}
           <XStack
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             rounded="4"
             p="1"
@@ -218,7 +218,7 @@ export const CategoriesView = observer(function CategoriesView({
                       fontFamily="body"
                       fontSize="3"
                       fontWeight={selected ? "700" : "500"}
-                      color={selected ? "color" : "textSecondary"}
+                      color={selected ? "color" : "placeholder-color"}
                     >
                       {tab.label}
                     </Text>
@@ -233,7 +233,7 @@ export const CategoriesView = observer(function CategoriesView({
             <XStack items="center" gap="2">
               <Text
                 fontFamily="body"
-                color="textSecondary"
+                color="placeholder-color"
                 fontSize="1"
                 fontWeight="700"
                 letterSpacing={0.8}
@@ -242,7 +242,7 @@ export const CategoriesView = observer(function CategoriesView({
               </Text>
               <CountBadge count={builtinCategories.length} />
             </XStack>
-            <Text fontFamily="body" color="textSecondary" fontSize="3">
+            <Text fontFamily="body" color="placeholder-color" fontSize="3">
               Included by default
             </Text>
             <XStack flexWrap="wrap" gap="2" pt="1">
@@ -262,7 +262,7 @@ export const CategoriesView = observer(function CategoriesView({
             <XStack items="center" gap="2">
               <Text
                 fontFamily="body"
-                color="textSecondary"
+                color="placeholder-color"
                 fontSize="1"
                 fontWeight="700"
                 letterSpacing={0.8}
@@ -271,7 +271,7 @@ export const CategoriesView = observer(function CategoriesView({
               </Text>
               <CountBadge count={customCategories.length} />
             </XStack>
-            <Text fontFamily="body" color="textSecondary" fontSize="3">
+            <Text fontFamily="body" color="placeholder-color" fontSize="3">
               Created by you
             </Text>
             <XStack flexWrap="wrap" items="center" gap="2" pt="1">
@@ -294,13 +294,13 @@ export const CategoriesView = observer(function CategoriesView({
                   w="9"
                   h="9"
                   rounded="3"
-                  bg="ctaLight"
+                  bg="accent-background"
                   items="center"
                   justify="center"
                 >
                   <Text
                     fontFamily="heading"
-                    color="ctaLightText"
+                    color="accent-color"
                     fontSize="6"
                     fontWeight="700"
                   >
@@ -312,7 +312,7 @@ export const CategoriesView = observer(function CategoriesView({
               {customCategories.length === 0 ? (
                 <Text
                   fontFamily="body"
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize="3"
                   pl="1"
                 >
@@ -330,7 +330,7 @@ export const CategoriesView = observer(function CategoriesView({
               <XStack items="center" gap="2">
                 <Text
                   fontFamily="body"
-                  color="textSecondary"
+                  color="placeholder-color"
                   fontSize="1"
                   fontWeight="700"
                   letterSpacing={0.8}
@@ -350,12 +350,12 @@ export const CategoriesView = observer(function CategoriesView({
               </Switch>
             </XStack>
 
-            <Text fontFamily="body" color="textSecondary" fontSize="3">
+            <Text fontFamily="body" color="placeholder-color" fontSize="3">
               Future transactions matched automatically
             </Text>
 
             {flowAutoRules.length === 0 ? (
-              <Text fontFamily="body" color="textSecondary" fontSize="3" pt="1">
+              <Text fontFamily="body" color="placeholder-color" fontSize="3" pt="1">
                 No auto-categorization rules yet.
               </Text>
             ) : (
@@ -377,7 +377,7 @@ export const CategoriesView = observer(function CategoriesView({
                       <YStack
                         w="2"
                         h="2"
-                        rounded="pill"
+                        rounded={999}
                         bg={dotColor as never}
                       />
                       <Text
@@ -392,14 +392,14 @@ export const CategoriesView = observer(function CategoriesView({
                       </Text>
                       <Text
                         fontFamily="body"
-                        color="textSecondary"
+                        color="placeholder-color"
                         fontSize="3"
                       >
                         →
                       </Text>
                       <Text
                         fontFamily="body"
-                        color="textSecondary"
+                        color="placeholder-color"
                         fontSize="3"
                         fontWeight="600"
                       >
@@ -418,7 +418,7 @@ export const CategoriesView = observer(function CategoriesView({
                             web: "close",
                           }}
                           size={15}
-                          tintColor={theme.textSecondary.val}
+                          tintColor={theme["placeholder-color"]?.val}
                         />
                       </Pressable>
                     </XStack>

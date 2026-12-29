@@ -25,8 +25,8 @@ export function IncomeVsExpenseChart({
 
   return (
     <Card
-      bg="surface"
-      borderColor="borderColor"
+      bg="background-hover"
+      borderColor="border-color"
       borderWidth={1}
       p={16}
       rounded={12}
@@ -43,7 +43,7 @@ export function IncomeVsExpenseChart({
 
         <XStack
           bg="background"
-          borderColor="borderColor"
+          borderColor="border-color"
           borderWidth={1}
           rounded={8}
           p={2}
@@ -62,12 +62,12 @@ export function IncomeVsExpenseChart({
                   px={10}
                   py={4}
                   rounded={6}
-                  bg={selected ? "ctaLight" : "transparent"}
+                  bg={selected ? "accent-background" : "transparent"}
                 >
                   <Text
                     fontSize={12}
                     fontWeight="700"
-                    color={selected ? "ctaLightText" : "textSecondary"}
+                    color={selected ? "accent-color" : "placeholder-color"}
                   >
                     {option}
                   </Text>
@@ -79,27 +79,27 @@ export function IncomeVsExpenseChart({
       </XStack>
 
       <XStack items="center" gap={12}>
-        <Text color="income" fontSize={13} fontWeight="700">
+        <Text color="green-500" fontSize={13} fontWeight="700">
           {showAmounts
             ? `+${formatCompactCurrencyDelta(activeSeries.totalIncome)}`
             : "+***"}
         </Text>
-        <Text color="textMuted" fontSize={13}>
+        <Text color="placeholder-color" fontSize={13}>
           |
         </Text>
-        <Text color="expense" fontSize={13} fontWeight="700">
+        <Text color="red" fontSize={13} fontWeight="700">
           {showAmounts
             ? `-${formatCompactCurrencyDelta(activeSeries.totalExpense)}`
             : "-***"}
         </Text>
-        <Text color="textSecondary" fontSize={12}>
+        <Text color="placeholder-color" fontSize={12}>
           {range === "7D" ? "Last 7 days" : "Last 30 days"}
         </Text>
       </XStack>
 
       {activeSeries.maxValue <= 0 ? (
         <YStack h={CHART_HEIGHT} items="center" justify="center">
-          <Text color="textSecondary" fontSize={13}>
+          <Text color="placeholder-color" fontSize={13}>
             No activity in the last {range === "7D" ? "7" : "30"} days.
           </Text>
         </YStack>
@@ -132,13 +132,13 @@ export function IncomeVsExpenseChart({
                 <YStack
                   flex={1}
                   h={incomeHeight}
-                  bg={incomeVal > 0 ? "income" : "borderColor"}
+                  bg={incomeVal > 0 ? "green-500" : "border-color"}
                   rounded={2}
                 />
                 <YStack
                   flex={1}
                   h={expenseHeight}
-                  bg={expenseVal > 0 ? "expense" : "borderColor"}
+                  bg={expenseVal > 0 ? "red" : "border-color"}
                   rounded={2}
                 />
               </XStack>

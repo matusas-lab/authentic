@@ -74,13 +74,13 @@ export function QuickCategorizeSheet({
       snapPoints={[75]}
       dismissOnSnapToBottom
     >
-      <Sheet.Overlay bg="sheetOverlay" />
-      <Sheet.Handle bg="borderColor" />
+      <Sheet.Overlay bg="background" />
+      <Sheet.Handle bg="border-color" />
       <Sheet.Container
-        bg="sheetSurface"
+        bg="background-hover"
         borderTopLeftRadius={20}
         borderTopRightRadius={20}
-        borderColor="borderColor"
+        borderColor="border-color"
         borderWidth={1}
       >
         <YStack flex={1} p="5" gap="4">
@@ -96,7 +96,7 @@ export function QuickCategorizeSheet({
                 ? "Quick Income Categories"
                 : "Quick Expense Categories"}
             </Text>
-            <Text fontFamily="body" color="textSecondary" fontSize="3">
+            <Text fontFamily="body" color="placeholder-color" fontSize="3">
               Select up to {MAX_QUICK_CATEGORIZE_PER_FLOW} categories for quick
               actions
             </Text>
@@ -124,22 +124,22 @@ export function QuickCategorizeSheet({
                     gap="3"
                     p="3"
                     rounded="4"
-                    bg="surface"
+                    bg="background-hover"
                     borderWidth={selected ? 1.5 : 1}
-                    borderColor={selected ? "color" : "borderColor"}
+                    borderColor={selected ? "color" : "border-color"}
                   >
                     <YStack
                       w="8"
                       h="8"
                       rounded="3"
-                      bg="iconBadgeBg"
+                      bg="background-hover"
                       items="center"
                       justify="center"
                     >
                       <SymbolView
                         name={iconOption.icon}
                         size={16}
-                        tintColor={theme.color.val}
+                        tintColor={theme.color?.val}
                       />
                     </YStack>
                     <Text
@@ -154,10 +154,10 @@ export function QuickCategorizeSheet({
                     <YStack
                       w="5"
                       h="5"
-                      rounded="pill"
-                      bg={selected ? "ctaLight" : "transparent"}
+                      rounded={999}
+                      bg={selected ? "accent-background" : "transparent"}
                       borderWidth={selected ? 0 : 1.5}
-                      borderColor="textSecondary"
+                      borderColor="placeholder-color"
                       items="center"
                       justify="center"
                     >
@@ -169,7 +169,7 @@ export function QuickCategorizeSheet({
                             web: "check",
                           }}
                           size={12}
-                          tintColor={theme.ctaLightText.val}
+                          tintColor={theme["accent-color"]?.val}
                         />
                       ) : null}
                     </YStack>
@@ -183,10 +183,10 @@ export function QuickCategorizeSheet({
             <Button
               flex={1}
               bg="transparent"
-              borderColor="borderColor"
+              borderColor="border-color"
               borderWidth={1}
               rounded="4"
-              color="textSecondary"
+              color="placeholder-color"
               onPress={() => handleOpenChange(false)}
               testID="quick-cat-cancel-button"
             >
@@ -194,9 +194,9 @@ export function QuickCategorizeSheet({
             </Button>
             <Button
               flex={1}
-              bg="ctaLight"
+              bg="accent-background"
               rounded="4"
-              color="ctaLightText"
+              color="accent-color"
               fontWeight="700"
               onPress={handleSave}
               testID="quick-cat-save-button"

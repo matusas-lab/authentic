@@ -1,21 +1,24 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { observer } from "@legendapp/state/react";
 import { SymbolView } from "expo-symbols";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
-import { Pressable } from "react-native";
+import { FlatList, Pressable } from "react-native";
 import {
   Button,
   Card,
   Checkbox,
   Input,
-  ScrollView,
   Separator,
   Sheet,
   Text,
   XStack,
-  YStack, useTheme } from "tamagui";
+  YStack,
+  useTheme,
+} from "tamagui";
 
+import { TransactionDetailsSheet } from "@/components/money/transaction-details-sheet";
+import { TamaguiDatePicker } from "@/components/ui/date-picker";
 import { CASH_CONSTANTS } from "@/constants/cash_constants";
 import type { Account } from "@/models/account";
 import {
@@ -29,12 +32,15 @@ import { accountList$, accountProvider$ } from "@/providers/account_provider";
 import { calendarMode$ } from "@/providers/business_provider";
 import { categoryProvider$ } from "@/providers/category_provider";
 import { transactionList$ } from "@/providers/transaction_provider";
+import { selfTransferLabelByReference$ } from "@/providers/transaction_selectors";
 import { ensureDefaultCategories } from "@/repositories/category_repository";
 import { deleteTransactionsByIds } from "@/repositories/transaction_repository";
 import {
   type AccountDetailTypeFilter,
+  type LedgerListRow,
   UNCATEGORIZED_FILTER_ID,
   computeAccountTransactionsSnapshot,
+  flattenDateGroupsForList,
   getEffectiveTransactionDate,
   getTransactionCounterparty,
 } from "@/utils/account_detail_selectors";
@@ -45,7 +51,7 @@ import {
   getBankShortLabel,
 } from "@/utils/formatters";
 import { transactionDebitOutflow } from "@/utils/transaction_amounts";
-import { TransactionDetailsSheet } from "@/components/money/transaction-details-sheet";
+import { runUiAction } from "@/utils/ui_action_outcome";
 import { CategorizeTransactionSheet } from "./categorize-transaction-sheet";
 
 export interface AccountDetailPageProps {
@@ -62,6 +68,7 @@ export const AccountDetailPage = observer(function AccountDetailPage({
   const allAccounts = accountList$.get();
   const allTransactions = transactionList$.get();
   const categoriesById = categoryProvider$.byId.get();
+  const selfTransferLabelByReference = selfTransferLabelByReference$.get();
   const calendarMode = calendarMode$.get();
 
   const [typeFilter, setTypeFilter] = useState<AccountDetailTypeFilter>("ALL");
@@ -103,12 +110,16 @@ export const AccountDetailPage = observer(function AccountDetailPage({
     string | null
   >(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [categorizeTarget, setCategorizeTarget] = useState<Transaction | null>(
     null,
   );
 
-  const { categoryIds: selectedCategoryIds, startDate, endDate } =
-    appliedFilters;
+  const {
+    categoryIds: selectedCategoryIds,
+    startDate,
+    endDate,
+  } = appliedFilters;
 
   const snapshot = useMemo(() => {
     if (!account) {
@@ -132,6 +143,7 @@ export const AccountDetailPage = observer(function AccountDetailPage({
       },
       allAccounts,
       calendarMode,
+      { selfTransferLabelByReference, categoriesById },
     );
   }, [
     allTransactions,
@@ -143,22 +155,32 @@ export const AccountDetailPage = observer(function AccountDetailPage({
     startDate,
     endDate,
     calendarMode,
+    selfTransferLabelByReference,
+    categoriesById,
   ]);
 
+  const ledgerRows = useMemo(
+    () => flattenDateGroupsForList(snapshot.dateGroups),
+    [snapshot.dateGroups],
+  );
+
   const availableCategories = useMemo(() => {
-    const existing = Object.values(categoriesById).filter((c) => c.is_active);
-    if (existing.length > 0) {
-      return existing.sort((a, b) => a.name.localeCompare(b.name));
+    return Object.values(categoriesById)
+      .filter((c) => c.is_active)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [categoriesById]);
+
+  useEffect(() => {
+    if (account && availableCategories.length === 0) {
+      ensureDefaultCategories(account.business_id);
     }
-    if (!account) return [];
-    return ensureDefaultCategories(account.business_id);
-  }, [categoriesById, account]);
+  }, [account, availableCategories.length]);
 
   if (!account) {
     return (
       <Card
-        bg="surface"
-        borderColor="borderColor"
+        bg="background-hover"
+        borderColor="border-color"
         borderWidth={1}
         p={20}
         gap={12}
@@ -166,8 +188,8 @@ export const AccountDetailPage = observer(function AccountDetailPage({
         <Text color="color" fontSize={16} fontWeight="700">
           Account not found
         </Text>
-        <Button bg="ctaLight" onPress={onBack} self="flex-start">
-          <Text color="ctaLightText" fontWeight="700">
+        <Button bg="accent-background" onPress={onBack} self="flex-start">
+          <Text color="accent-color" fontWeight="700">
             Back
           </Text>
         </Button>
@@ -195,9 +217,20 @@ export const AccountDetailPage = observer(function AccountDetailPage({
     setConfirmDeleteOpen(false);
   };
 
-  const handleConfirmDeleteSelected = () => {
+  const handleConfirmDeleteSelected = async () => {
+    setActionError(null);
     if (selectedTxIds.length > 0) {
-      deleteTransactionsByIds(selectedTxIds);
+      const outcome = await runUiAction({
+        fn: () => deleteTransactionsByIds(selectedTxIds),
+        code: "ACCOUNT_DETAIL_DELETE_TX_FAILED",
+        fallbackMessage: "Could not delete selected transactions.",
+        context: { count: selectedTxIds.length },
+      });
+      if (!outcome.ok) {
+        setActionError(outcome.errorMessage);
+        setConfirmDeleteOpen(false);
+        return;
+      }
     }
     handleExitSelectionMode();
   };
@@ -249,8 +282,8 @@ export const AccountDetailPage = observer(function AccountDetailPage({
           <Button
             circular
             size="sm"
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             accessibilityLabel="Back to Bank Detail"
             onPress={onBack}
@@ -262,7 +295,7 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                 web: "arrow_back",
               }}
               size={18}
-              tintColor={theme.color.val}
+              tintColor={theme.color?.val}
             />
           </Button>
           <Text
@@ -280,31 +313,23 @@ export const AccountDetailPage = observer(function AccountDetailPage({
           <XStack items="center" gap={8}>
             <Button
               size="sm"
-              bg="surface"
-              borderColor="borderColor"
+              bg="background-hover"
+              borderColor="border-color"
               borderWidth={1}
               onPress={handleExitSelectionMode}
             >
-              <Text color="textSecondary" fontWeight="600">
+              <Text color="placeholder-color" fontWeight="600">
                 Cancel
               </Text>
             </Button>
             <Button
               size="sm"
-              bg={
-                selectedTxIds.length > 0
-                  ? "expense"
-                  : "surface"
-              }
+              bg={selectedTxIds.length > 0 ? "red" : "background-hover"}
               disabled={selectedTxIds.length === 0}
               onPress={() => setConfirmDeleteOpen(true)}
             >
               <Text
-                color={
-                  selectedTxIds.length > 0
-                    ? "expenseText"
-                    : "textMuted"
-                }
+                color={selectedTxIds.length > 0 ? "white" : "placeholder-color"}
                 fontWeight="700"
               >
                 {`Delete (${selectedTxIds.length})`}
@@ -314,8 +339,8 @@ export const AccountDetailPage = observer(function AccountDetailPage({
         ) : (
           <Button
             size="sm"
-            bg="surface"
-            borderColor="borderColor"
+            bg="background-hover"
+            borderColor="border-color"
             borderWidth={1}
             onPress={() => setSelectionMode(true)}
           >
@@ -329,23 +354,19 @@ export const AccountDetailPage = observer(function AccountDetailPage({
       <XStack gap={8} items="center">
         <Input
           flex={1}
-          bg="surface"
-          borderColor="borderColor"
+          bg="background-hover"
+          borderColor="border-color"
           borderWidth={1}
           color="color"
           placeholder="Search Transactions"
-          placeholderTextColor="textSecondary"
+          placeholderTextColor="placeholder-color"
           value={searchTerm}
           onChangeText={setSearchTerm}
         />
         <Button
           size="md"
-          bg={
-            activeFilterCount > 0
-              ? "ctaLight"
-              : "surface"
-          }
-          borderColor="borderColor"
+          bg={activeFilterCount > 0 ? "accent-background" : "background-hover"}
+          borderColor="border-color"
           borderWidth={1}
           accessibilityLabel="Filter Transactions"
           onPress={openFilterSheet}
@@ -358,9 +379,7 @@ export const AccountDetailPage = observer(function AccountDetailPage({
             }}
             size={18}
             tintColor={
-              activeFilterCount > 0
-                ? theme.ctaLightText.val
-                : theme.color.val
+              activeFilterCount > 0 ? theme["accent-color"]?.val : theme.color?.val
             }
           />
         </Button>
@@ -387,18 +406,14 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                 py={8}
                 items="center"
                 rounded={10}
-                bg={active ? "ctaLight" : "surface"}
-                borderColor="borderColor"
+                bg={active ? "accent-background" : "background-hover"}
+                borderColor="border-color"
                 borderWidth={1}
               >
                 <Text
                   fontSize={13}
                   fontWeight={active ? "700" : "500"}
-                  color={
-                    active
-                      ? "ctaLightText"
-                      : "textSecondary"
-                  }
+                  color={active ? "accent-color" : "placeholder-color"}
                 >
                   {tab.label}
                 </Text>
@@ -410,182 +425,163 @@ export const AccountDetailPage = observer(function AccountDetailPage({
 
       <XStack justify="space-between" items="center" px={2}>
         <XStack gap={12} items="center">
-          <Text color="expense" fontSize={12} fontWeight="600">
+          <Text color="red" fontSize={12} fontWeight="600">
             {`Expenses -ETB ${formatCompactCurrencyDelta(snapshot.totalExpenses)}`}
           </Text>
-          <Text color="income" fontSize={12} fontWeight="600">
+          <Text color="green-500" fontSize={12} fontWeight="600">
             {`Income +ETB ${formatCompactCurrencyDelta(snapshot.totalIncome)}`}
           </Text>
         </XStack>
-        <Text color="textSecondary" fontSize={12}>
+        <Text color="placeholder-color" fontSize={12}>
           {`${snapshot.count} ${snapshot.count === 1 ? "transaction" : "transactions"}`}
         </Text>
       </XStack>
 
-      <ScrollView flex={1} showsVerticalScrollIndicator={false}>
-        <YStack gap={14} pb={24}>
-          {snapshot.dateGroups.length === 0 ? (
-            <Card
-              bg="surface"
-              borderColor="borderColor"
-              borderWidth={1}
-              p={20}
-              items="center"
-              gap={6}
+      {actionError ? (
+        <Text color="red" fontSize={12} px={2}>
+          {actionError}
+        </Text>
+      ) : null}
+
+      <FlatList<LedgerListRow>
+        style={{ flex: 1 }}
+        data={ledgerRows}
+        keyExtractor={(row) => row.key}
+        showsVerticalScrollIndicator={false}
+        initialNumToRender={12}
+        maxToRenderPerBatch={10}
+        windowSize={5}
+        removeClippedSubviews
+        contentContainerStyle={{ gap: 8, paddingBottom: 24 }}
+        ListEmptyComponent={
+          <Card
+            bg="background-hover"
+            borderColor="border-color"
+            borderWidth={1}
+            p={20}
+            items="center"
+            gap={6}
+          >
+            <Text color="color" fontSize={15} fontWeight="600">
+              No matching transactions
+            </Text>
+            <Text color="placeholder-color" fontSize={13}>
+              Try adjusting your search or filter criteria.
+            </Text>
+          </Card>
+        }
+        renderItem={({ item }) => {
+          if (item.kind === "header") {
+            return (
+              <Text color="placeholder-color" fontSize={12} fontWeight="700" pt={6}>
+                {item.label}
+              </Text>
+            );
+          }
+
+          const tx = item.transaction;
+          const isCredit = (tx.type ?? "").toUpperCase() === "CREDIT";
+          const amountValue = isCredit
+            ? Math.abs(tx.amount)
+            : transactionDebitOutflow(tx);
+          const formattedAmount = `${isCredit ? "+" : "-"} ${formatCurrency(amountValue)}`;
+          const counterparty = getTransactionCounterparty(tx);
+          const txDate = getEffectiveTransactionDate(tx);
+          const category = tx.category_id
+            ? categoriesById[tx.category_id]
+            : undefined;
+          const isSelected = selectedTxIds.includes(tx.id);
+
+          return (
+            <Pressable
+              onPress={() =>
+                selectionMode
+                  ? toggleTxSelection(tx.id)
+                  : setDetailsTransactionId(tx.id)
+              }
             >
-              <Text
-                color="color"
-                fontSize={15}
-                fontWeight="600"
+              <Card
+                bg="background-hover"
+                borderColor={isSelected ? "color" : "border-color"}
+                borderWidth={1}
+                p={14}
               >
-                No matching transactions
-              </Text>
-              <Text color="textSecondary" fontSize={13}>
-                Try adjusting your search or filter criteria.
-              </Text>
-            </Card>
-          ) : (
-            snapshot.dateGroups.map((group) => (
-              <YStack key={group.dateKey} gap={8}>
-                <Text
-                  color="textSecondary"
-                  fontSize={12}
-                  fontWeight="700"
-                >
-                  {group.label}
-                </Text>
-                {group.items.map((tx) => {
-                  const isCredit = (tx.type ?? "").toUpperCase() === "CREDIT";
-                  const amountValue = isCredit
-                    ? Math.abs(tx.amount)
-                    : transactionDebitOutflow(tx);
-                  const formattedAmount = `${isCredit ? "+" : "-"} ${formatCurrency(amountValue)}`;
-                  const counterparty = getTransactionCounterparty(tx);
-                  const txDate = getEffectiveTransactionDate(tx);
-                  const category = tx.category_id
-                    ? categoriesById[tx.category_id]
-                    : undefined;
-                  const isSelected = selectedTxIds.includes(tx.id);
-
-                  return (
-                    <Pressable
-                      key={tx.id}
-                      onPress={() =>
-                        selectionMode
-                          ? toggleTxSelection(tx.id)
-                          : setDetailsTransactionId(tx.id)
-                      }
+                <XStack justify="space-between" items="center" gap={10}>
+                  {selectionMode ? (
+                    <Checkbox
+                      size="md"
+                      checked={isSelected}
+                      bg={isSelected ? "accent-background" : "transparent"}
+                      borderColor={isSelected ? "accent-background" : "placeholder-color"}
+                      borderWidth={1.5}
+                      accessibilityLabel={`Select transaction ${tx.id}`}
+                      onCheckedChange={() => toggleTxSelection(tx.id)}
                     >
-                      <Card
-                        bg="surface"
-                        borderColor={
-                          isSelected
-                            ? "color"
-                            : "borderColor"
-                        }
-                        borderWidth={1}
-                        p={14}
+                      <Checkbox.Indicator>
+                        <Text
+                          color="accent-color"
+                          fontSize={13}
+                          fontWeight="900"
+                        >
+                          ✓
+                        </Text>
+                      </Checkbox.Indicator>
+                    </Checkbox>
+                  ) : null}
+
+                  <YStack flex={1} gap={6}>
+                    <Text color="placeholder-color" fontSize={12} fontWeight="600">
+                      {getBankShortLabel(tx.bank_id)}
+                    </Text>
+                    <Button
+                      size="sm"
+                      self="flex-start"
+                      bg="transparent"
+                      borderColor="border-color"
+                      borderWidth={1}
+                      rounded={999}
+                      px={10}
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        setCategorizeTarget(tx);
+                      }}
+                    >
+                      <Text
+                        color={category ? "color" : "placeholder-color"}
+                        fontSize={11}
+                        fontWeight="600"
                       >
-                      <XStack justify="space-between" items="center" gap={10}>
-                        {selectionMode ? (
-                          <Checkbox
-                            size="md"
-                            checked={isSelected}
-                            bg={
-                              isSelected
-                                ? "ctaLight"
-                                : "transparent"
-                            }
-                            borderColor={
-                              isSelected
-                                ? "ctaLight"
-                                : "textMuted"
-                            }
-                            borderWidth={1.5}
-                            accessibilityLabel={`Select transaction ${tx.id}`}
-                            onCheckedChange={() => toggleTxSelection(tx.id)}
-                          >
-                            <Checkbox.Indicator>
-                              <Text
-                                color="ctaLightText"
-                                fontSize={13}
-                                fontWeight="900"
-                              >
-                                ✓
-                              </Text>
-                            </Checkbox.Indicator>
-                          </Checkbox>
-                        ) : null}
+                        {category ? category.name : "Categorize"}
+                      </Text>
+                    </Button>
+                  </YStack>
 
-                        <YStack flex={1} gap={6}>
-                          <Text
-                            color="textSecondary"
-                            fontSize={12}
-                            fontWeight="600"
-                          >
-                            {getBankShortLabel(tx.bank_id)}
-                          </Text>
-                          <Button
-                            size="sm"
-                            self="flex-start"
-                            bg="transparent"
-                            borderColor="borderColor"
-                            borderWidth={1}
-                            rounded={999}
-                            px={10}
-                            onPress={(e) => {
-                              e.stopPropagation?.();
-                              setCategorizeTarget(tx);
-                            }}
-                          >
-                            <Text
-                              color={
-                                category
-                                  ? "color"
-                                  : "textSecondary"
-                              }
-                              fontSize={11}
-                              fontWeight="600"
-                            >
-                              {category ? category.name : "Categorize"}
-                            </Text>
-                          </Button>
-                        </YStack>
-
-                        <YStack items="flex-end" gap={4}>
-                          <Text
-                            color={
-                              isCredit
-                                ? "income"
-                                : "expense"
-                            }
-                            fontSize={15}
-                            fontWeight="700"
-                          >
-                            {formattedAmount}
-                          </Text>
-                          <Text
-                            color="color"
-                            fontSize={13}
-                            fontWeight="500"
-                            numberOfLines={1}
-                          >
-                            {counterparty}
-                          </Text>
-                          <Text color="textMuted" fontSize={11}>
-                            {formatTimeHHMM(txDate)}
-                          </Text>
-                        </YStack>
-                      </XStack>
-                    </Card>
-                    </Pressable>
-                  );
-                })}
-              </YStack>
-            ))
-          )}
-        </YStack>
-      </ScrollView>
+                  <YStack items="flex-end" gap={4}>
+                    <Text
+                      color={isCredit ? "green-500" : "red"}
+                      fontSize={15}
+                      fontWeight="700"
+                    >
+                      {formattedAmount}
+                    </Text>
+                    <Text
+                      color="color"
+                      fontSize={13}
+                      fontWeight="500"
+                      numberOfLines={1}
+                    >
+                      {counterparty}
+                    </Text>
+                    <Text color="placeholder-color" fontSize={11}>
+                      {formatTimeHHMM(txDate)}
+                    </Text>
+                  </YStack>
+                </XStack>
+              </Card>
+            </Pressable>
+          );
+        }}
+      />
 
       <TransactionDetailsSheet
         open={detailsTransactionId !== null}
@@ -611,24 +607,20 @@ export const AccountDetailPage = observer(function AccountDetailPage({
         snapPointsMode="fit"
         dismissOnSnapToBottom
       >
-        <Sheet.Overlay bg="sheetOverlay" />
-        <Sheet.Handle bg="borderColor" />
+        <Sheet.Overlay bg="background" />
+        <Sheet.Handle bg="border-color" />
         <Sheet.Container
-          bg="sheetSurface"
+          bg="background-hover"
           borderTopLeftRadius={20}
           borderTopRightRadius={20}
-          borderColor="borderColor"
+          borderColor="border-color"
           borderWidth={1}
           p={20}
         >
-          <Sheet.Background bg="sheetSurface" />
+          <Sheet.Background bg="background-hover" />
           <YStack gap={14}>
             <XStack justify="space-between" items="center">
-              <Text
-                color="color"
-                fontSize={18}
-                fontWeight="700"
-              >
+              <Text color="color" fontSize={18} fontWeight="700">
                 Filter Account Transactions
               </Text>
               <Button
@@ -652,20 +644,16 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                   });
                 }}
               >
-                <Text color="textSecondary" fontSize={13}>
+                <Text color="placeholder-color" fontSize={13}>
                   Reset
                 </Text>
               </Button>
             </XStack>
 
-            <Separator borderColor="borderColor" />
+            <Separator borderColor="border-color" />
 
             <YStack gap={8}>
-              <Text
-                color="textSecondary"
-                fontSize={12}
-                fontWeight="700"
-              >
+              <Text color="placeholder-color" fontSize={12} fontWeight="700">
                 DATE RANGE
               </Text>
               <XStack gap={8} flexWrap="wrap">
@@ -677,8 +665,8 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                   <Button
                     key={preset.label}
                     size="sm"
-                    bg="surface"
-                    borderColor="borderColor"
+                    bg="background-hover"
+                    borderColor="border-color"
                     borderWidth={1}
                     onPress={() => applyDatePreset(preset.days)}
                   >
@@ -693,19 +681,15 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                   control={filterControl}
                   name="startDateInput"
                   render={({ field: { onChange, onBlur, value } }) => (
-                    <Input
+                    <TamaguiDatePicker
                       flex={1}
-                      bg="surface"
-                      borderColor={
-                        filterErrors.startDateInput ? "expense" : "borderColor"
-                      }
-                      borderWidth={1}
-                      color="color"
-                      placeholder="Start YYYY-MM-DD"
-                      placeholderTextColor="textSecondary"
+                      mode="date"
                       value={value}
-                      onChangeText={onChange}
+                      onChange={onChange}
                       onBlur={onBlur}
+                      placeholder="Start YYYY-MM-DD"
+                      hasError={Boolean(filterErrors.startDateInput)}
+                      allowClear
                       testID="account-filter-start-date"
                     />
                   )}
@@ -714,42 +698,34 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                   control={filterControl}
                   name="endDateInput"
                   render={({ field: { onChange, onBlur, value } }) => (
-                    <Input
+                    <TamaguiDatePicker
                       flex={1}
-                      bg="surface"
-                      borderColor={
-                        filterErrors.endDateInput ? "expense" : "borderColor"
-                      }
-                      borderWidth={1}
-                      color="color"
-                      placeholder="End YYYY-MM-DD"
-                      placeholderTextColor="textSecondary"
+                      mode="date"
                       value={value}
-                      onChangeText={onChange}
+                      onChange={onChange}
                       onBlur={onBlur}
+                      placeholder="End YYYY-MM-DD"
+                      hasError={Boolean(filterErrors.endDateInput)}
+                      allowClear
                       testID="account-filter-end-date"
                     />
                   )}
                 />
               </XStack>
               {filterErrors.startDateInput ? (
-                <Text color="expense" fontSize={12}>
+                <Text color="red" fontSize={12}>
                   {filterErrors.startDateInput.message}
                 </Text>
               ) : null}
               {filterErrors.endDateInput ? (
-                <Text color="expense" fontSize={12}>
+                <Text color="red" fontSize={12}>
                   {filterErrors.endDateInput.message}
                 </Text>
               ) : null}
             </YStack>
 
             <YStack gap={8}>
-              <Text
-                color="textSecondary"
-                fontSize={12}
-                fontWeight="700"
-              >
+              <Text color="placeholder-color" fontSize={12} fontWeight="700">
                 CATEGORIES
               </Text>
               <Controller
@@ -770,17 +746,17 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                         size="sm"
                         bg={
                           value.includes(UNCATEGORIZED_FILTER_ID)
-                            ? "ctaLight"
-                            : "surface"
+                            ? "accent-background"
+                            : "background-hover"
                         }
-                        borderColor="borderColor"
+                        borderColor="border-color"
                         borderWidth={1}
                         onPress={() => toggleCategory(UNCATEGORIZED_FILTER_ID)}
                       >
                         <Text
                           color={
                             value.includes(UNCATEGORIZED_FILTER_ID)
-                              ? "ctaLightText"
+                              ? "accent-color"
                               : "color"
                           }
                           fontSize={12}
@@ -794,13 +770,13 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                           <Button
                             key={cat.id}
                             size="sm"
-                            bg={active ? "ctaLight" : "surface"}
-                            borderColor="borderColor"
+                            bg={active ? "accent-background" : "background-hover"}
+                            borderColor="border-color"
                             borderWidth={1}
                             onPress={() => toggleCategory(cat.id)}
                           >
                             <Text
-                              color={active ? "ctaLightText" : "color"}
+                              color={active ? "accent-color" : "color"}
                               fontSize={12}
                             >
                               {cat.name}
@@ -815,11 +791,11 @@ export const AccountDetailPage = observer(function AccountDetailPage({
             </YStack>
 
             <Button
-              bg="ctaLight"
+              bg="accent-background"
               onPress={() => void handleFilterSubmit(handleApplyFilters)()}
               testID="account-filter-apply-button"
             >
-              <Text color="ctaLightText" fontWeight="700">
+              <Text color="accent-color" fontWeight="700">
                 Apply Filters
               </Text>
             </Button>
@@ -834,47 +810,43 @@ export const AccountDetailPage = observer(function AccountDetailPage({
         snapPointsMode="fit"
         dismissOnSnapToBottom
       >
-        <Sheet.Overlay bg="sheetOverlay" />
-        <Sheet.Handle bg="borderColor" />
+        <Sheet.Overlay bg="background" />
+        <Sheet.Handle bg="border-color" />
         <Sheet.Container
-          bg="sheetSurface"
+          bg="background-hover"
           borderTopLeftRadius={20}
           borderTopRightRadius={20}
-          borderColor="borderColor"
+          borderColor="border-color"
           borderWidth={1}
           p={20}
         >
-          <Sheet.Background bg="sheetSurface" />
+          <Sheet.Background bg="background-hover" />
           <YStack gap={12}>
-            <Text
-              color="color"
-              fontSize={18}
-              fontWeight="700"
-            >
+            <Text color="color" fontSize={18} fontWeight="700">
               {`Delete ${selectedTxIds.length} ${selectedTxIds.length === 1 ? "transaction" : "transactions"}?`}
             </Text>
-            <Text color="textSecondary" fontSize={13}>
+            <Text color="placeholder-color" fontSize={13}>
               Selected transactions will be permanently removed from this
               device.
             </Text>
             <XStack gap={10}>
               <Button
                 flex={1}
-                bg="surface"
-                borderColor="borderColor"
+                bg="background-hover"
+                borderColor="border-color"
                 borderWidth={1}
                 onPress={() => setConfirmDeleteOpen(false)}
               >
-                <Text color="textSecondary" fontWeight="600">
+                <Text color="placeholder-color" fontWeight="600">
                   Cancel
                 </Text>
               </Button>
               <Button
                 flex={1}
-                bg="expense"
-                onPress={handleConfirmDeleteSelected}
+                bg="red"
+                onPress={() => void handleConfirmDeleteSelected()}
               >
-                <Text color="expenseText" fontWeight="700">
+                <Text color="white" fontWeight="700">
                   Confirm Delete
                 </Text>
               </Button>
