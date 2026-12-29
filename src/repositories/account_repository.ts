@@ -3,15 +3,20 @@ import { CASH_CONSTANTS } from "../constants/cash_constants";
 import { type Account, copyAccountWith, createAccount } from "../models/account";
 import type { Bank } from "../models/bank";
 import { accountProvider$ } from "../providers/account_provider";
+import { businessProvider$ } from "../providers/business_provider";
+import { transactionProvider$ } from "../providers/transaction_provider";
 import {
+  BANK_OWNERSHIP_BY_ID,
   accountNumberCandidates,
   registeredAccountNumbersMatch,
+  transactionBelongsToAccount,
 } from "../utils/account_identity";
 import {
   getActiveBranch,
   getActiveBusiness,
   initializeDefaultBusinessContext,
 } from "./business_repository";
+import { deleteTransactionsByIds } from "./transaction_repository";
 
 export interface AccountContextOptions {
   businessId?: string;
@@ -28,24 +33,22 @@ function resolveContext(options?: AccountContextOptions): {
   businessId: string;
   branchId: string | null;
 } {
-  const activeBusiness = getActiveBusiness();
-  const activeBranch = getActiveBranch();
+  const activeBusinessId =
+    getActiveBusiness()?.id ?? businessProvider$.activeBusinessId.peek();
+  const activeBranchId =
+    getActiveBranch()?.id ?? businessProvider$.activeBranchId.peek();
   if (options?.businessId) {
     return {
       businessId: options.businessId,
       branchId:
-        options.branchId !== undefined
-          ? options.branchId
-          : (activeBranch?.id ?? null),
+        options.branchId !== undefined ? options.branchId : activeBranchId,
     };
   }
-  if (activeBusiness) {
+  if (activeBusinessId) {
     return {
-      businessId: activeBusiness.id,
+      businessId: activeBusinessId,
       branchId:
-        options?.branchId !== undefined
-          ? options.branchId
-          : (activeBranch?.id ?? null),
+        options?.branchId !== undefined ? options.branchId : activeBranchId,
     };
   }
   const seeded = initializeDefaultBusinessContext();
@@ -112,6 +115,12 @@ export function ensureCashAccount(options?: AccountContextOptions): Account {
   return cashAccount;
 }
 
+/**
+ * Returns accounts scoped to the resolved `(businessId, branchId)` context.
+ * Note: passing `branchId: null` matches only business-wide (`branch_id == null`)
+ * accounts, not branch-scoped accounts; use `getAllActiveBusinessAccounts` for
+ * all branches of a Business.
+ */
 export function getAccounts(
   options?: AccountContextOptions & { ensureCash?: boolean },
 ): Account[] {
@@ -122,6 +131,16 @@ export function getAccounts(
 
   return Object.values(accountProvider$.byId.peek())
     .filter((account) => belongsToContext(account, businessId, branchId))
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+/**
+ * Returns all active accounts across every branch of `businessId`
+ * (used by SMS ownership resolution per ADR 0007).
+ */
+export function getAllActiveBusinessAccounts(businessId: string): Account[] {
+  return Object.values(accountProvider$.byId.peek())
+    .filter((account) => account.business_id === businessId && account.is_active)
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
@@ -472,8 +491,38 @@ export function deleteAccount({
   );
   if (!target) return;
 
-  accountProvider$.byId[target.id].delete();
-  ensureDefaultAccountForBank(bankId, ctx.businessId, ctx.branchId);
+  const isDeletingFinalAccount = bankAccounts.length <= 1;
+  const bankInfo = BANK_OWNERSHIP_BY_ID.get(bankId) ?? null;
+  const txIdsToDelete: string[] = [];
+  for (const tx of Object.values(transactionProvider$.byId.peek())) {
+    if (tx.business_id !== ctx.businessId || tx.bank_id !== bankId) {
+      continue;
+    }
+    if (isDeletingFinalAccount) {
+      txIdsToDelete.push(tx.id);
+      continue;
+    }
+    if (
+      tx.account_id === target.id ||
+      (bankInfo != null &&
+        transactionBelongsToAccount({
+          transaction: tx,
+          account: target,
+          bank: bankInfo,
+          accounts: bankAccounts,
+        }))
+    ) {
+      txIdsToDelete.push(tx.id);
+    }
+  }
+
+  batch(() => {
+    if (txIdsToDelete.length > 0) {
+      deleteTransactionsByIds(txIdsToDelete);
+    }
+    accountProvider$.byId[target.id].delete();
+    ensureDefaultAccountForBank(bankId, ctx.businessId, ctx.branchId);
+  });
 }
 
 export function clearAccounts(): void {

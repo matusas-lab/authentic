@@ -35,7 +35,9 @@ import {
 } from "../transaction_repository";
 import {
   findMatchingAutoCategoryRule,
+  findMatchingAutoCategoryRules,
   listAutoCategoryRules,
+  replaceAutoCategoryRules,
   upsertAutoCategoryRule,
 } from "../auto_category_rule_repository";
 import {
@@ -122,6 +124,57 @@ describe("MMKV v4 Repositories & Legend-State v2 Providers", () => {
       flow: "DEBIT",
     });
     expect(matched?.id).toBe(rule.id);
+  });
+
+  it("replaces multi-category AutoCategoryRules atomically, preserving retained rule IDs and deleting removed ones", () => {
+    const catA = "22222222-2222-4222-8222-222222222221";
+    const catB = "22222222-2222-4222-8222-222222222222";
+    const catC = "22222222-2222-4222-8222-222222222223";
+
+    const firstPass = replaceAutoCategoryRules({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      counterparty: "  Wubnesh   Bakery ",
+      flow: "expense",
+      categoryIds: [catA, catB, catA],
+      primaryCategoryId: catB,
+    });
+    expect(firstPass).toHaveLength(2);
+    expect(firstPass[0]?.category_id).toBe(catB);
+    expect(firstPass[0]?.is_primary).toBe(true);
+    expect(firstPass[1]?.category_id).toBe(catA);
+    expect(firstPass[1]?.is_primary).toBe(false);
+    const retainedRuleBId = firstPass[0]!.id;
+
+    // Replace with [catB, catC] -> catA deleted, catB retained with same ID, catC added
+    const secondPass = replaceAutoCategoryRules({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      counterparty: "Wubnesh Bakery",
+      flow: "DEBIT",
+      categoryIds: [catB, catC],
+      primaryCategoryId: catC,
+    });
+    expect(secondPass).toHaveLength(2);
+    expect(
+      findMatchingAutoCategoryRules({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        counterparty: "wubnesh bakery",
+        flow: "expense",
+      }).map((r) => ({ id: r.id, cat: r.category_id, primary: r.is_primary })),
+    ).toEqual([
+      { id: secondPass[0]!.id, cat: catC, primary: true },
+      { id: retainedRuleBId, cat: catB, primary: false },
+    ]);
+
+    // Empty array clears all rules for that counterparty + flow
+    expect(
+      replaceAutoCategoryRules({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        counterparty: "wubnesh bakery",
+        flow: "expense",
+        categoryIds: [],
+      }),
+    ).toEqual([]);
+    expect(listAutoCategoryRules(DEFAULT_PREAUTH_BUSINESS_ID)).toHaveLength(0);
   });
 
   it("stores local-only TransactionSourceSmsRecord in MMKV v4", () => {

@@ -7,8 +7,10 @@ import {
   createBranch,
 } from "../../models/branch";
 import { DEFAULT_PREAUTH_BUSINESS_ID } from "../../models/business";
+import { createTransaction } from "../../models/transaction";
 import { accountList$, accountProvider$ } from "../../providers/account_provider";
 import { businessProvider$ } from "../../providers/business_provider";
+import { transactionProvider$ } from "../../providers/transaction_provider";
 import {
   accountExists,
   bindSmsSubscription,
@@ -24,6 +26,10 @@ import {
   updateAccountBalanceFromSms,
   updateAccountPreferences,
 } from "../account_repository";
+import {
+  clearTransactions,
+  upsertTransactions,
+} from "../transaction_repository";
 import {
   initializeDefaultBusinessContext,
   setActiveBusinessContext,
@@ -336,6 +342,73 @@ describe("account_repository & accountProvider$ (MMKV v4 persistence)", () => {
     expect(getAccountsForBank(4)).toHaveLength(1);
     clearBanks(new Set([4]));
     expect(getAccountsForBank(4)).toHaveLength(0);
+  });
+
+  it("deleteAccount cascades account transactions and deletes bank-wide transactions on final account (Totals parity)", () => {
+    clearTransactions();
+    const a1 = saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 1,
+        account_number_masked: "1***4623",
+        account_match_key: "1000181714623",
+        account_holder_name: "Primary",
+      }),
+    );
+    const a2 = saveAccount(
+      createAccount({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 1,
+        account_number_masked: "1***8888",
+        account_match_key: "1000181718888",
+        account_holder_name: "Secondary",
+      }),
+    );
+
+    const tx1 = createTransaction({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+      account_id: a1.id,
+      bank_id: 1,
+      amount: 500,
+      type: "CREDIT",
+      reference: "REF_A1",
+      source_fingerprint: "fp-a1",
+    });
+    const tx2 = createTransaction({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+      account_id: a2.id,
+      bank_id: 1,
+      amount: 300,
+      type: "CREDIT",
+      reference: "REF_A2",
+      source_fingerprint: "fp-a2",
+    });
+    const txOther = createTransaction({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+      account_id: null,
+      bank_id: 1,
+      amount: 100,
+      type: "DEBIT",
+      reference: "REF_OTHER",
+      source_fingerprint: "fp-other",
+    });
+    upsertTransactions([tx1, tx2, txOther]);
+
+    // Deleting non-final account removes only its transactions and preserves a2 + Other
+    deleteAccount({ accountId: a1.id, bankId: 1 });
+    expect(transactionProvider$.byId[tx1.id].peek()).toBeUndefined();
+    expect(transactionProvider$.byId[tx2.id].peek()).toBeDefined();
+    expect(transactionProvider$.byId[txOther.id].peek()).toBeDefined();
+
+    // Deleting final account removes remaining account + Other transactions for that bank
+    deleteAccount({ accountId: a2.id, bankId: 1 });
+    expect(transactionProvider$.byId[tx2.id].peek()).toBeUndefined();
+    expect(transactionProvider$.byId[txOther.id].peek()).toBeUndefined();
   });
 });
 

@@ -10,6 +10,10 @@ import {
 } from "@/providers/transaction_selectors";
 import { clearAccounts, saveAccount } from "@/repositories/account_repository";
 import {
+  clearBusinessContext,
+  setActiveBusinessContext,
+} from "@/repositories/business_repository";
+import {
   clearTransactions,
   getAllTransactions,
   upsertTransaction,
@@ -17,8 +21,10 @@ import {
 
 describe("M2-02 Providers: bankSummaries$ & accountsOverviewSummary$", () => {
   beforeEach(() => {
+    clearBusinessContext();
     clearTransactions();
     clearAccounts();
+    setActiveBusinessContext("00000000-0000-4000-8000-000000000001", null);
   });
 
   it("computes bankSummaries$ with Cash Wallet first and excludes Cash Wallet + excluded accounts from grand total balance", () => {
@@ -35,18 +41,17 @@ describe("M2-02 Providers: bankSummaries$ & accountsOverviewSummary$", () => {
       }),
     );
 
-    saveAccount(
-      createAccount({
-        business_id: "00000000-0000-4000-8000-000000000001",
-        branch_id: null,
-        bank_id: 1,
-        account_number_masked: "1***4623",
-        account_match_key: "1000181714623",
-        account_holder_name: "Matusala",
-        balance: 2500,
-        include_in_totals: true,
-      }),
-    );
+    const cbeAccount = createAccount({
+      business_id: "00000000-0000-4000-8000-000000000001",
+      branch_id: null,
+      bank_id: 1,
+      account_number_masked: "1***4623",
+      account_match_key: "1000181714623",
+      account_holder_name: "Matusala",
+      balance: 2500,
+      include_in_totals: true,
+    });
+    saveAccount(cbeAccount);
 
     saveAccount(
       createAccount({
@@ -64,6 +69,7 @@ describe("M2-02 Providers: bankSummaries$ & accountsOverviewSummary$", () => {
     upsertTransaction(
       createTransaction({
         business_id: "00000000-0000-4000-8000-000000000001",
+        account_id: cbeAccount.id,
         bank_id: 1,
         amount: 2500,
         type: "CREDIT",
@@ -74,6 +80,7 @@ describe("M2-02 Providers: bankSummaries$ & accountsOverviewSummary$", () => {
     upsertTransaction(
       createTransaction({
         business_id: "00000000-0000-4000-8000-000000000001",
+        account_id: cbeAccount.id,
         bank_id: 1,
         amount: 300,
         type: "DEBIT",
@@ -152,6 +159,10 @@ describe("M2-02 Providers: bankSummaries$ & accountsOverviewSummary$", () => {
   });
 
   it("computes totalCredit and totalDebit with Totals parity (includes fees and excludes INTERNAL_TRANSFER principal)", () => {
+    setActiveBusinessContext(
+      DEFAULT_PREAUTH_BUSINESS_ID,
+      DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+    );
     const cbe = createAccount({
       business_id: DEFAULT_PREAUTH_BUSINESS_ID,
       branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
