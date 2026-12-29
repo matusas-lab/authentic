@@ -1,8 +1,11 @@
 import type {
+  NotificationAction,
+  NotificationCategory,
   NotificationChannel,
   NotificationChannelInput,
   NotificationHandler,
   NotificationRequestInput,
+  NotificationResponse,
   PermissionResponse,
 } from "expo-notifications";
 
@@ -34,15 +37,25 @@ export const PermissionStatus = {
 export const __mockNotificationState = {
   handler: null as NotificationHandler | null,
   channels: new Map<string, NotificationChannelInput>(),
+  categories: new Map<string, NotificationAction[]>(),
   scheduled: [] as NotificationRequestInput[],
   dismissed: [] as string[],
+  responseListeners: new Set<(response: NotificationResponse) => void>(),
 };
 
 export function __resetNotificationsMock(): void {
   __mockNotificationState.handler = null;
   __mockNotificationState.channels.clear();
+  __mockNotificationState.categories.clear();
   __mockNotificationState.scheduled.length = 0;
   __mockNotificationState.dismissed.length = 0;
+  __mockNotificationState.responseListeners.clear();
+}
+
+export function __emitNotificationResponse(response: NotificationResponse): void {
+  for (const listener of __mockNotificationState.responseListeners) {
+    listener(response);
+  }
 }
 
 export function setNotificationHandler(
@@ -105,6 +118,25 @@ export async function cancelScheduledNotificationAsync(
   identifier: string,
 ): Promise<void> {
   __mockNotificationState.dismissed.push(identifier);
+}
+
+export async function setNotificationCategoryAsync(
+  identifier: string,
+  actions: NotificationAction[],
+): Promise<NotificationCategory> {
+  __mockNotificationState.categories.set(identifier, actions);
+  return { identifier, actions };
+}
+
+export function addNotificationResponseReceivedListener(
+  listener: (response: NotificationResponse) => void,
+): { remove: () => void } {
+  __mockNotificationState.responseListeners.add(listener);
+  return {
+    remove: () => {
+      __mockNotificationState.responseListeners.delete(listener);
+    },
+  };
 }
 
 export async function getPermissionsAsync(): Promise<PermissionResponse> {
