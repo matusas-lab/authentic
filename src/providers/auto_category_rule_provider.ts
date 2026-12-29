@@ -1,7 +1,8 @@
 import { computed, observable } from "@legendapp/state";
-import { persistObservable } from "@legendapp/state/persist";
 import type { AutoCategoryRule } from "../models/auto_category_rule";
-import { ObservablePersistMMKVv4 } from "../repositories/mmkv_persistence";
+import { persistSyncedObservable } from "../repositories/supabase_remote_plugin";
+
+export const AUTO_CATEGORY_RULE_STORAGE_KEY = "authentic_auto_category_rules";
 
 export interface AutoCategoryRuleProviderState {
   byId: Record<string, AutoCategoryRule>;
@@ -14,10 +15,14 @@ export const autoCategoryRuleProvider$ =
     enabled: true,
   });
 
-persistObservable(autoCategoryRuleProvider$, {
-  local: "authentic_auto_category_rules",
-  pluginLocal: ObservablePersistMMKVv4,
-});
+persistSyncedObservable<"auto_category_rules", AutoCategoryRuleProviderState>(
+  autoCategoryRuleProvider$,
+  {
+    local: AUTO_CATEGORY_RULE_STORAGE_KEY,
+    table: "auto_category_rules",
+    onConflict: "id",
+  },
+);
 
 export const autoCategoryRuleList$ = computed<AutoCategoryRule[]>(() =>
   Object.values(autoCategoryRuleProvider$.byId.get()),

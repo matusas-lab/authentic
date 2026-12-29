@@ -1,7 +1,8 @@
 import { computed, observable } from "@legendapp/state";
-import { persistObservable } from "@legendapp/state/persist";
 import type { Category } from "../models/category";
-import { ObservablePersistMMKVv4 } from "../repositories/mmkv_persistence";
+import { persistSyncedObservable } from "../repositories/supabase_remote_plugin";
+
+export const CATEGORY_STORAGE_KEY = "authentic_categories";
 
 export interface CategoryProviderState {
   byId: Record<string, Category>;
@@ -11,9 +12,15 @@ export const categoryProvider$ = observable<CategoryProviderState>({
   byId: {},
 });
 
-persistObservable(categoryProvider$, {
-  local: "authentic_categories",
-  pluginLocal: ObservablePersistMMKVv4,
+persistSyncedObservable<"categories", CategoryProviderState>(categoryProvider$, {
+  local: CATEGORY_STORAGE_KEY,
+  table: "categories",
+  onConflict: "id",
+  secondaryConflictKeys: ["business_id,name,flow"],
+  syncPriority: 0,
+
+
+  reconcileMissingRemote: true,
 });
 
 export const categoryList$ = computed<Category[]>(() =>

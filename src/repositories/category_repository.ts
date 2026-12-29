@@ -15,11 +15,15 @@ export function ensureDefaultCategories(
   const existing = Object.values(categoryProvider$.byId.peek()).filter(
     (cat) => cat.business_id === businessId,
   );
-  if (existing.length > 0) {
-    return existing.sort((a, b) => a.name.localeCompare(b.name));
-  }
+  const existingById = new Set(existing.map((cat) => cat.id));
+  const existingBuiltinKeys = new Set(
+    existing.map((cat) => cat.builtin_key).filter(Boolean),
+  );
 
-  const seeded = BUILTIN_CATEGORY_SEEDS.map((seed) =>
+  const missing = BUILTIN_CATEGORY_SEEDS.filter(
+    (seed) =>
+      !existingById.has(seed.id) && !existingBuiltinKeys.has(seed.builtin_key),
+  ).map((seed) =>
     createCategory({
       id: seed.id,
       business_id: businessId,
@@ -33,13 +37,17 @@ export function ensureDefaultCategories(
     }),
   );
 
-  batch(() => {
-    for (const cat of seeded) {
-      categoryProvider$.byId[cat.id].set(cat);
-    }
-  });
+  if (missing.length > 0) {
+    batch(() => {
+      for (const cat of missing) {
+        categoryProvider$.byId[cat.id].set(cat);
+      }
+    });
+  }
 
-  return seeded.sort((a, b) => a.name.localeCompare(b.name));
+  return [...existing, ...missing].sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
 }
 
 export function getAllCategories(

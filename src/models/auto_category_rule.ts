@@ -46,6 +46,31 @@ export function flowForTransactionType(
   return (type ?? "").trim().toUpperCase() === "CREDIT" ? "income" : "expense";
 }
 
+export function cleanCounterpartyDisplay(
+  value: string | null | undefined,
+): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  return trimmed.replace(/\s+/g, " ");
+}
+
+/**
+ * Resolves the canonical counterparty display name and cashflow direction for a
+ * transaction (`CREDIT` prefers `creditor`, `DEBIT` prefers `receiver`).
+ */
+export function resolveTransactionCounterparty(params: {
+  type: string | null | undefined;
+  receiver: string | null | undefined;
+  creditor: string | null | undefined;
+}): { counterparty: string | null; flow: AutoCategoryFlow } {
+  const flow = flowForTransactionType(params.type);
+  const receiver = cleanCounterpartyDisplay(params.receiver);
+  const creditor = cleanCounterpartyDisplay(params.creditor);
+  const counterparty =
+    flow === "income" ? (creditor ?? receiver) : (receiver ?? creditor);
+  return { counterparty, flow };
+}
+
 export interface CreateAutoCategoryRuleParams {
   id?: string;
   business_id: string;
