@@ -13,13 +13,18 @@ import {
   selectedCategoryIds,
   transactionSchema,
 } from "../transaction";
+import { UUID_V4_REGEX } from "../_id";
 import { createAccount, accountSchema } from "../account";
 import { createBank, parseBankSenderIds } from "../bank";
 import {
+  BUSINESS_STATUSES,
+  BUSINESS_SUSPENSION_REASONS,
   DEFAULT_PREAUTH_BUSINESS_ID,
   businessSchema,
   createBusiness,
   createDefaultPreauthBusiness,
+  getBusinessSuspensionReasonLabel,
+  isBusinessSuspended,
 } from "../business";
 import {
   DEFAULT_PREAUTH_MAIN_BRANCH_ID,
@@ -131,6 +136,71 @@ describe("Pure snake_case domain models", () => {
       expect(branchSchema.safeParse(branch).success).toBe(true);
 
       const customBusiness = createBusiness({ name: "Addis Mart" });
+      expect(customBusiness.status).toBe("active");
+      expect(customBusiness.suspension_reason).toBeNull();
+      expect(customBusiness.suspended_at).toBeNull();
+      expect(isBusinessSuspended(customBusiness)).toBe(false);
+      expect(isBusinessSuspended(null)).toBe(false);
+      expect(isBusinessSuspended(undefined)).toBe(false);
+
+      const suspendedBusiness = createBusiness({
+        name: "Suspended Mart",
+        status: "suspended",
+        suspension_reason: "subscription_expired",
+        suspended_at: "2026-12-29T00:00:00.000Z",
+      });
+      expect(BUSINESS_STATUSES).toEqual(["active", "suspended"]);
+      expect(BUSINESS_SUSPENSION_REASONS).toEqual([
+        "subscription_expired",
+        "payment_failed",
+        "admin_suspended",
+      ]);
+      expect(businessSchema.safeParse(suspendedBusiness).success).toBe(true);
+      expect(
+        businessSchema.safeParse({
+          ...suspendedBusiness,
+          suspended_at: "2026-12-29T00:00:00+03:00",
+        }).success,
+      ).toBe(true);
+      expect(isBusinessSuspended(suspendedBusiness)).toBe(true);
+      expect(getBusinessSuspensionReasonLabel("subscription_expired")).toBe(
+        "Subscription expired",
+      );
+      expect(getBusinessSuspensionReasonLabel("payment_failed")).toBe(
+        "Payment failed",
+      );
+      expect(getBusinessSuspensionReasonLabel("admin_suspended")).toBe(
+        "Suspended by administrator",
+      );
+      expect(getBusinessSuspensionReasonLabel(null)).toBe("Account suspended");
+      expect(getBusinessSuspensionReasonLabel(undefined)).toBe(
+        "Account suspended",
+      );
+      expect(
+        businessSchema.safeParse({
+          ...customBusiness,
+          status: "inactive",
+        }).success,
+      ).toBe(false);
+      expect(
+        businessSchema.safeParse({
+          ...customBusiness,
+          suspension_reason: "admin_suspended",
+        }).success,
+      ).toBe(false);
+      expect(
+        businessSchema.safeParse({
+          ...suspendedBusiness,
+          suspension_reason: "unknown_reason",
+        }).success,
+      ).toBe(false);
+      expect(
+        businessSchema.safeParse({
+          ...suspendedBusiness,
+          suspended_at: "not-a-timestamp",
+        }).success,
+      ).toBe(false);
+
       const customBranch = createBranch({
         business_id: customBusiness.id,
         name: "Bole Branch",
@@ -161,6 +231,7 @@ describe("Pure snake_case domain models", () => {
         sender: "CBE",
         body: "Unrecognized SMS",
       });
+      expect(failed.id).toMatch(UUID_V4_REGEX);
       expect(failedParseSchema.safeParse(failed).success).toBe(true);
 
       const rule = createAutoCategoryRule({
