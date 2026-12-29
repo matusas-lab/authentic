@@ -3,13 +3,17 @@ import {
   SmsFilter,
   OrderBy,
   Sort,
+  SmsReadError,
   MAX_CURSOR_WINDOW_LIMIT,
   DEFAULT_INBOX_BATCH_SIZE,
 } from "../SmsReader.types";
+import { classifySmsReadFailure } from "../SmsReaderErrors";
 import { buildGetInboxSmsArgs } from "../SmsReaderQueryBuilder";
 import {
+  getInboxSms,
   normalizeSmsMessage,
   scanInboxSmsInBatches,
+  setNativeSmsReaderModuleLoaderForTests,
 } from "../SmsReaderModule";
 
 describe("SmsReader Totals Parity Query Builder", () => {
@@ -190,5 +194,94 @@ describe("SmsReader Totals Parity Query Builder", () => {
       return [];
     });
     await scanInboxSmsInBatches({ reader: defaultReader });
+  });
+
+  it("includes subscriptionId in native args, handles timestamp=0, drains same-timestamp bursts, and supports collectResults=false", async () => {
+    const args = buildGetInboxSmsArgs({ subscriptionId: 2 });
+    expect(args.subscriptionId).toBe(2);
+
+    // Same-timestamp burst (> batchSize=2) + timestamp=0 entry should not drop or loop infinitely
+    const dataset = [
+      { id: "a", originatingAddress: "CBE", body: "b1", timestamp: 4000 },
+      { id: "b", originatingAddress: "CBE", body: "b2", timestamp: 4000 },
+      { id: "c", originatingAddress: "CBE", body: "b3", timestamp: 4000 },
+      { id: "z", originatingAddress: "CBE", body: "zero", timestamp: 0 },
+    ];
+    const seenBatches: string[][] = [];
+    const collected = await scanInboxSmsInBatches({
+      batchSize: 2,
+      collectResults: false,
+      reader: async (opts) => {
+        const filtered = dataset.filter((item) => {
+          if (opts.sinceTimestamp != null && item.timestamp < opts.sinceTimestamp) {
+            return false;
+          }
+          if (opts.beforeTimestamp != null && item.timestamp > opts.beforeTimestamp) {
+            return false;
+          }
+          return true;
+        });
+        return filtered.slice(0, opts.limit ?? 50);
+      },
+      onBatch: (batch) => {
+        seenBatches.push(batch.map((m) => m.id ?? ""));
+      },
+    });
+
+    expect(collected).toEqual([]);
+    expect(seenBatches.flat()).toEqual(["a", "b", "c", "z"]);
+  });
+
+  it("throws typed SmsReadError and classifies native permission, cursor, and missing module failures", async () => {
+    try {
+      setNativeSmsReaderModuleLoaderForTests(() => null);
+      await expect(getInboxSms()).rejects.toMatchObject({
+        name: "SmsReadError",
+        code: "MODULE_UNAVAILABLE",
+      });
+
+      setNativeSmsReaderModuleLoaderForTests(() => ({
+        getInboxSms: async () => {
+          const err = new Error("READ_SMS permission not granted");
+          (err as Error & { code?: string }).code = "ERR_SMS_PERMISSION_DENIED";
+          throw err;
+        },
+      }));
+      await expect(getInboxSms()).rejects.toBeInstanceOf(SmsReadError);
+      await expect(getInboxSms()).rejects.toMatchObject({
+        code: "PERMISSION_DENIED",
+      });
+
+      setNativeSmsReaderModuleLoaderForTests(() => ({
+        getInboxSms: async () => {
+          const err = new Error("SMS content resolver returned null cursor");
+          (err as Error & { code?: string }).code = "ERR_SMS_CURSOR_NULL";
+          throw err;
+        },
+      }));
+      await expect(getInboxSms()).rejects.toMatchObject({
+        code: "CURSOR_NULL",
+      });
+
+      expect(
+        classifySmsReadFailure(
+          new Error("SecurityException: Permission Denial"),
+        ),
+      ).toMatchObject({
+        code: "PERMISSION_DENIED",
+        permissionDenied: true,
+      });
+      expect(
+        classifySmsReadFailure({
+          code: "ERR_SMS_CURSOR_READ_FAILED",
+          message: "CursorWindowAllocationException",
+        }),
+      ).toMatchObject({
+        code: "CURSOR_READ_FAILED",
+        permissionDenied: false,
+      });
+    } finally {
+      setNativeSmsReaderModuleLoaderForTests(null);
+    }
   });
 });

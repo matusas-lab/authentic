@@ -3,8 +3,14 @@ export {
   getInboxSms,
   scanInboxSmsInBatches,
   normalizeSmsMessage,
+  setNativeSmsReaderModuleLoaderForTests,
+  type NativeSmsReaderModuleLike,
 } from "./src/SmsReaderModule";
 export * from "./src/SmsReader.types";
+export {
+  classifySmsReadFailure,
+  toSmsReadError,
+} from "./src/SmsReaderErrors";
 export {
   buildGetInboxSmsArgs,
   clampInboxLimit,

@@ -110,5 +110,8 @@ export function buildGetInboxSmsArgs(
     sortOrder,
     limit,
     ...(options.box ? { box: options.box } : {}),
+    ...(options.subscriptionId != null
+      ? { subscriptionId: options.subscriptionId }
+      : {}),
   };
 }

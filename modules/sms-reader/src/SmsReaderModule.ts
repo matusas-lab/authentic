@@ -1,125 +1,116 @@
 // modules/sms-reader/src/SmsReaderModule.ts
 import { type NativeModule, requireNativeModule } from "expo";
+import { Platform } from "react-native";
 import {
   DEFAULT_INBOX_BATCH_SIZE,
   DEFAULT_SMS_COLUMNS,
   type GetInboxSmsOptions,
+  MAX_CURSOR_WINDOW_LIMIT,
   type NativeInboxSmsArgs,
   OrderBy,
   type ScanInboxSmsInBatchesOptions,
   SmsColumn,
   SmsFilter,
   type SmsMessage,
+  SmsReadError,
   Sort,
 } from "./SmsReader.types";
+import { toSmsReadError } from "./SmsReaderErrors";
+import { normalizeSmsMessage } from "./SmsMessageNormalizer";
 import { buildGetInboxSmsArgs, clampInboxLimit } from "./SmsReaderQueryBuilder";
 
-declare class NativeSmsReaderModule extends NativeModule<Record<string, never>> {
+export { normalizeSmsMessage };
+
+export interface NativeSmsReaderModuleLike {
   getInboxSms(options?: NativeInboxSmsArgs): Promise<Record<string, unknown>[]>;
 }
 
-let nativeModuleInstance: NativeSmsReaderModule | null = null;
-let didAttemptLoadNativeModule = false;
+declare class NativeSmsReaderModule
+  extends NativeModule<Record<string, never>>
+  implements NativeSmsReaderModuleLike
+{
+  getInboxSms(options?: NativeInboxSmsArgs): Promise<Record<string, unknown>[]>;
+}
 
-function getNativeModule(): NativeSmsReaderModule | null {
-  if (!didAttemptLoadNativeModule) {
-    didAttemptLoadNativeModule = true;
+let cachedNativeModule: NativeSmsReaderModuleLike | null = null;
+let nativeModuleLoaderOverride: (() => NativeSmsReaderModuleLike | null) | null =
+  null;
+
+export function setNativeSmsReaderModuleLoaderForTests(
+  loader: (() => NativeSmsReaderModuleLike | null) | null,
+): void {
+  nativeModuleLoaderOverride = loader;
+  cachedNativeModule = null;
+}
+
+function isJestEnvironment(): boolean {
+  return (
+    typeof process !== "undefined" &&
+    process.env?.JEST_WORKER_ID !== undefined
+  );
+}
+
+function loadNativeModule(): {
+  mod: NativeSmsReaderModuleLike | null;
+  loadError: unknown;
+} {
+  if (nativeModuleLoaderOverride) {
     try {
-      nativeModuleInstance =
-        requireNativeModule<NativeSmsReaderModule>("SmsReader");
-    } catch {
-      nativeModuleInstance = null;
+      return { mod: nativeModuleLoaderOverride(), loadError: null };
+    } catch (err) {
+      return { mod: null, loadError: err };
     }
   }
-  return nativeModuleInstance;
-}
 
-function normalizeTimestampMs(raw: unknown): number {
-  const numeric =
-    typeof raw === "number"
-      ? raw
-      : typeof raw === "string"
-        ? Number(raw)
-        : Number.NaN;
-  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
-  return numeric >= 1_000_000_000 && numeric <= 9_999_999_999
-    ? Math.trunc(numeric * 1000)
-    : Math.trunc(numeric);
-}
-
-function normalizeNullableTimestampMs(raw: unknown): number | null {
-  if (raw == null) return null;
-  const ms = normalizeTimestampMs(raw);
-  return ms > 0 ? ms : null;
-}
-
-function normalizeNullableInt(raw: unknown): number | null {
-  if (raw == null) return null;
-  const parsed =
-    typeof raw === "number" ? raw : Number.parseInt(String(raw), 10);
-  return Number.isFinite(parsed) ? Math.trunc(parsed) : null;
-}
-
-function normalizeNullableBool(raw: unknown): boolean | null {
-  if (typeof raw === "boolean") return raw;
-  if (typeof raw === "number") return raw === 1;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim().toLowerCase();
-    if (trimmed === "1" || trimmed === "true") return true;
-    if (trimmed === "0" || trimmed === "false") return false;
+  if (cachedNativeModule) {
+    return { mod: cachedNativeModule, loadError: null };
   }
-  return null;
-}
 
-/**
- * Normalizes any raw inbox or native SMS record into the canonical
- * `expo-sms-listener`-aligned `SmsMessage` contract.
- */
-export function normalizeSmsMessage(
-  raw: Record<string, unknown> | SmsMessage,
-): SmsMessage {
-  const record = raw as Record<string, unknown>;
-  const rawId = record["id"] ?? record["_id"];
-  const rawAddress = record["originatingAddress"] ?? record["address"];
-  const rawBody = record["body"] ?? record["message_body"];
-  const rawTimestamp = record["timestamp"] ?? record["date"];
-  const rawSubscriptionId =
-    record["subscriptionId"] ??
-    record["sub_id"] ??
-    record["subscription_id"] ??
-    record["sim_id"] ??
-    record["sim_num"];
-  const rawDateSent =
-    record["dateSent"] ?? record["date_sent"] ?? record["sentAt"];
-
-  return {
-    id: rawId != null && String(rawId).trim().length > 0 ? String(rawId) : null,
-    originatingAddress: rawAddress != null ? String(rawAddress) : "",
-    body: rawBody != null ? String(rawBody) : "",
-    timestamp: normalizeTimestampMs(rawTimestamp),
-    subscriptionId: normalizeNullableInt(rawSubscriptionId),
-    dateSent: normalizeNullableTimestampMs(rawDateSent),
-    read: normalizeNullableBool(record["read"]),
-    type: normalizeNullableInt(record["type"]),
-  };
+  try {
+    cachedNativeModule =
+      requireNativeModule<NativeSmsReaderModule>("SmsReader");
+    return { mod: cachedNativeModule, loadError: null };
+  } catch (err) {
+    return { mod: null, loadError: err };
+  }
 }
 
 /**
  * Query SMS Inbox, mirroring Totals `Telephony.instance.getInboxSms`.
- * Enforces `limit <= 200` to protect low-RAM Android devices.
+ * Enforces `limit <= 200` to protect low-RAM Android devices and throws typed
+ * `SmsReadError` on native permission, cursor, or module failures.
  */
 export async function getInboxSms(
   options: GetInboxSmsOptions = {},
 ): Promise<SmsMessage[]> {
   const nativeArgs = buildGetInboxSmsArgs(options);
-  const mod = getNativeModule();
+  const { mod, loadError } = loadNativeModule();
   if (!mod) {
+    if (
+      nativeModuleLoaderOverride !== null ||
+      (Platform.OS === "android" && !isJestEnvironment())
+    ) {
+      throw new SmsReadError({
+        code: "MODULE_UNAVAILABLE",
+        message:
+          loadError instanceof Error
+            ? `Native SMS reader unavailable: ${loadError.message}`
+            : "Native SMS reader module (SmsReader) is unavailable.",
+        nativeCode: "ERR_SMS_MODULE_UNAVAILABLE",
+        cause: loadError,
+      });
+    }
     return [];
   }
-  const results = await mod.getInboxSms(nativeArgs);
-  return (results ?? [])
-    .map((item) => normalizeSmsMessage(item))
-    .filter((msg) => msg.body.trim().length > 0);
+
+  try {
+    const results = await mod.getInboxSms(nativeArgs);
+    return (results ?? [])
+      .map((item) => normalizeSmsMessage(item))
+      .filter((msg) => msg.body.trim().length > 0);
+  } catch (err) {
+    throw toSmsReadError(err);
+  }
 }
 
 function messageDedupeKey(message: SmsMessage): string {
@@ -143,7 +134,8 @@ function isAscendingSort(sortOrder: GetInboxSmsOptions["sortOrder"]): boolean {
 
 /**
  * Memory-safe paginated inbox scanner defaulting to `50` messages per cursor window
- * (hard-clamped to `<= 200`).
+ * (hard-clamped to `<= 200`). Supports `collectResults: false` for streaming
+ * low-RAM devices without retaining the entire inbox in JS heap.
  */
 export async function scanInboxSmsInBatches(
   options: ScanInboxSmsInBatchesOptions = {},
@@ -151,6 +143,7 @@ export async function scanInboxSmsInBatches(
   const {
     batchSize: requestedBatchSize,
     limit: totalLimit,
+    collectResults = true,
     reader = getInboxSms,
     onBatch,
     ...queryOptions
@@ -168,13 +161,42 @@ export async function scanInboxSmsInBatches(
 
   const collected: SmsMessage[] = [];
   const seenKeys = new Set<string>();
+  let totalDelivered = 0;
 
   let cursorSince = queryOptions.sinceTimestamp;
   let cursorBefore = queryOptions.beforeTimestamp;
   let batchIndex = 0;
 
+  const emitUnseen = async (rawMessages: SmsMessage[]): Promise<boolean> => {
+    const unseen: SmsMessage[] = [];
+    for (const msg of rawMessages) {
+      const key = messageDedupeKey(msg);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      unseen.push(msg);
+    }
+    if (unseen.length === 0) return true;
+
+    const cappedUnseen =
+      maxTotal != null ? unseen.slice(0, maxTotal - totalDelivered) : unseen;
+    if (cappedUnseen.length === 0) return false;
+
+    totalDelivered += cappedUnseen.length;
+    if (collectResults) {
+      collected.push(...cappedUnseen);
+    }
+    if (onBatch) {
+      const shouldContinue = await onBatch(cappedUnseen, batchIndex);
+      batchIndex += 1;
+      if (shouldContinue === false) return false;
+    } else {
+      batchIndex += 1;
+    }
+    return true;
+  };
+
   while (true) {
-    const remaining = maxTotal != null ? maxTotal - collected.length : batchSize;
+    const remaining = maxTotal != null ? maxTotal - totalDelivered : batchSize;
     if (remaining <= 0) break;
 
     const pageLimit = Math.min(batchSize, remaining);
@@ -192,31 +214,15 @@ export async function scanInboxSmsInBatches(
       break;
     }
 
-    const unseen: SmsMessage[] = [];
-    for (const msg of rawPage) {
-      const key = messageDedupeKey(msg);
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      unseen.push(msg);
-    }
-
-    if (unseen.length > 0) {
-      const cappedUnseen =
-        maxTotal != null
-          ? unseen.slice(0, maxTotal - collected.length)
-          : unseen;
-      collected.push(...cappedUnseen);
-      if (onBatch) {
-        const shouldContinue = await onBatch(cappedUnseen, batchIndex);
-        if (shouldContinue === false) break;
-      }
-      batchIndex += 1;
-    }
+    const beforeCount = totalDelivered;
+    const shouldContinue = await emitUnseen(rawPage);
+    if (!shouldContinue) break;
+    const addedCount = totalDelivered - beforeCount;
 
     if (rawPage.length < pageLimit) {
       break;
     }
-    if (maxTotal != null && collected.length >= maxTotal) {
+    if (maxTotal != null && totalDelivered >= maxTotal) {
       break;
     }
 
@@ -225,7 +231,30 @@ export async function scanInboxSmsInBatches(
         (max, item) => (item.timestamp > max ? item.timestamp : max),
         rawPage[0]!.timestamp,
       );
-      if (unseen.length === 0) {
+      if (addedCount === 0) {
+        if (
+          cursorSince != null &&
+          newestTs <= cursorSince &&
+          newestTs > 0 &&
+          pageLimit < MAX_CURSOR_WINDOW_LIMIT
+        ) {
+          const burstLimit = Math.min(
+            MAX_CURSOR_WINDOW_LIMIT,
+            maxTotal != null ? maxTotal - totalDelivered + rawPage.length : MAX_CURSOR_WINDOW_LIMIT,
+          );
+          if (burstLimit > pageLimit) {
+            const burstPage = (
+              await reader({
+                ...queryOptions,
+                sinceTimestamp: newestTs,
+                beforeTimestamp: newestTs,
+                limit: burstLimit,
+              })
+            ).map((item) => normalizeSmsMessage(item));
+            if (!(await emitUnseen(burstPage))) break;
+            if (maxTotal != null && totalDelivered >= maxTotal) break;
+          }
+        }
         if (cursorSince != null && newestTs + 1 <= cursorSince) break;
         cursorSince = newestTs + 1;
       } else {
@@ -240,7 +269,33 @@ export async function scanInboxSmsInBatches(
         (min, item) => (item.timestamp < min ? item.timestamp : min),
         rawPage[0]!.timestamp,
       );
-      if (unseen.length === 0) {
+      // Guard timestamp <= 0 so cursorBefore never goes <= 0 and gets dropped by beforeTimestamp > 0
+      if (oldestTs <= 0) {
+        break;
+      }
+      if (addedCount === 0) {
+        if (
+          cursorBefore != null &&
+          oldestTs >= cursorBefore &&
+          pageLimit < MAX_CURSOR_WINDOW_LIMIT
+        ) {
+          const burstLimit = Math.min(
+            MAX_CURSOR_WINDOW_LIMIT,
+            maxTotal != null ? maxTotal - totalDelivered + rawPage.length : MAX_CURSOR_WINDOW_LIMIT,
+          );
+          if (burstLimit > pageLimit) {
+            const burstPage = (
+              await reader({
+                ...queryOptions,
+                sinceTimestamp: oldestTs,
+                beforeTimestamp: oldestTs,
+                limit: burstLimit,
+              })
+            ).map((item) => normalizeSmsMessage(item));
+            if (!(await emitUnseen(burstPage))) break;
+            if (maxTotal != null && totalDelivered >= maxTotal) break;
+          }
+        }
         if (cursorBefore != null && oldestTs - 1 >= cursorBefore) break;
         cursorBefore = oldestTs - 1;
       } else {
@@ -250,6 +305,7 @@ export async function scanInboxSmsInBatches(
             : oldestTs;
       }
       if (cursorSince != null && cursorBefore < cursorSince) break;
+      if (cursorBefore <= 0) break;
     }
   }
 

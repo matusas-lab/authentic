@@ -210,6 +210,40 @@ export interface SmsMessage {
   type?: number | null;
 }
 
+export type SmsReadErrorCode =
+  | "PERMISSION_DENIED"
+  | "MODULE_UNAVAILABLE"
+  | "CONTEXT_UNAVAILABLE"
+  | "CURSOR_NULL"
+  | "QUERY_FAILED"
+  | "CURSOR_READ_FAILED"
+  | "UNKNOWN";
+
+export class SmsReadError extends Error {
+  readonly code: SmsReadErrorCode;
+  readonly nativeCode: string | null;
+  readonly cause?: unknown;
+
+  constructor(params: {
+    code: SmsReadErrorCode;
+    message: string;
+    nativeCode?: string | null;
+    cause?: unknown;
+  }) {
+    super(params.message);
+    this.name = "SmsReadError";
+    this.code = params.code;
+    this.nativeCode = params.nativeCode ?? null;
+    this.cause = params.cause;
+  }
+}
+
+export interface SmsReadFailureClassification {
+  readonly code: SmsReadErrorCode;
+  readonly permissionDenied: boolean;
+  readonly message: string;
+}
+
 /**
  * Canonical arguments passed to Android native getInboxSms query.
  */
@@ -220,6 +254,7 @@ export interface NativeInboxSmsArgs {
   sortOrder: string;
   limit: number;
   box?: "inbox" | "sent" | "draft" | "all";
+  subscriptionId?: number;
 }
 
 /**
@@ -244,6 +279,7 @@ export interface GetInboxSmsOptions {
  */
 export interface ScanInboxSmsInBatchesOptions extends GetInboxSmsOptions {
   batchSize?: number;
+  collectResults?: boolean;
   reader?: (options: GetInboxSmsOptions) => Promise<SmsMessage[]>;
   onBatch?: (
     batch: SmsMessage[],
