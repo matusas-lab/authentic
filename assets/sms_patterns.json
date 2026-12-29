@@ -85,6 +85,39 @@
   {
     "bankId": 1,
     "senderId": "CBE",
+    "regex": "You\\s+have\\s+received\\(Test\\)\\s+ETB\\s*(?<amount>[\\d,]+(?:\\.\\d+)?)\\s+from\\s+account\\s+(?<senderAccount>[\\d\\*]+)\\s*\\((?<sender>[^)]+)\\)\\s+to\\s+your\\s+account\\s+(?<account>[\\d\\*]+)[\\s\\S]*?Your\\s+current\\s+balance\\s+is\\s+ETB\\s*(?<balance>[\\d,]+(?:\\.\\d+)?)[\\s\\S]*?https?:\\/\\/[^\\s\\/]+\\/(?<reference>[\\w\\-]+)",
+    "type": "CREDIT",
+    "description": "CBE Received(Test) from Account with Sender Name (Mbreciept URL)",
+    "refRequired": true,
+    "hasAccount": true,
+    "mapping": {
+      "amount": 1,
+      "senderAccount": 2,
+      "sender": 3,
+      "account": 4,
+      "balance": 5,
+      "reference": 6
+    }
+  },
+  {
+    "bankId": 1,
+    "senderId": "CBE",
+    "regex": "You\\s+have\\s+received(?:\\(Test\\))?\\s+ETB\\s*(?<amount>[\\d,]+(?:\\.\\d+)?)\\s+from\\s+account\\s+(?<creditorAccount>[\\dXx*]+)\\s*\\((?<creditor>[^)]+)\\)\\s+to\\s+your\\s+account\\.[\\s\\S]*?Your\\s+current\\s+balance\\s+is\\s+ETB\\s*(?<balance>[\\d,]+(?:\\.\\d+)?)[\\s\\S]*?https?:\\/\\/[^\\s\\/]+\\/(?<reference>[\\w\\-]+)",
+    "type": "CREDIT",
+    "description": "CBE Received Credit (no owner account number)",
+    "refRequired": true,
+    "hasAccount": false,
+    "mapping": {
+      "amount": 1,
+      "creditorAccount": 2,
+      "creditor": 3,
+      "balance": 4,
+      "reference": 5
+    }
+  },
+  {
+    "bankId": 1,
+    "senderId": "CBE",
     "regex": "Account\\s+(?<account>[\\d\\*]+)\\s+has\\s+been\\s+debited\\s+for\\s+(?<receiver>.+?)\\s+with\\s+ETB\\s*(?<amount>[\\d,]+(?:\\.\\d+)?)\\s+including\\s+(?:\\.?Service charge|\\.?service charge|\\.?S\\.charge|\\.?s\\.charge)\\s+ETB\\s*(?<serviceCharge>[\\d,]+(?:\\.\\d+)?)(?:\\s*ETB\\s*(?<disasterRecovery>[\\d,]+(?:\\.\\d+)?))?\\s+and\\s+VAT\\(15%\\)\\s*ETB\\s*(?<vat>[\\d,]+(?:\\.\\d+)?)[\\s\\S]*?Your\\s+Current\\s+Balance\\s+is\\s+ETB\\s*(?<balance>[\\dXx,]+(?:\\.\\d+)?)[\\s\\S]*?BranchReceipt\\/(?<reference>\\w+)",
     "type": "DEBIT",
     "description": "CBE Debited for Merchant with Service charge, Disaster Recovery and VAT (BranchReceipt URL)",
@@ -102,6 +135,7 @@
       "reference": 8
     }
   },
+
   {
     "bankId": 1,
     "senderId": "CBE",
@@ -1740,6 +1774,15 @@
   {
     "bankId": 4,
     "senderId": "Dashen",
+    "regex": "transferred\\s+ETB\\s+(?<amount>[\\d,.]+)\\s+from\\s+your\\s+account\\s+(?<account>[\\d\\*]+)\\s+to\\s+(?<receiver>.+?)\\s+on\\s+(?<date>\\d{4}-\\d{2}-\\d{2})\\s+at\\s+\\d{2}:\\d{2}:\\d{2}\\s+with\\s+transaction\\s+reference\\s+(?<reference>[A-Z0-9]+)\\.\\s+The\\s+service\\s+charge\\s+is\\s+ETB\\s+(?<serviceCharge>[\\d,.]+),\\s+VAT\\s+\\(\\d+%\\)\\s+ETB\\s+(?<vat>[\\d,.]+)\\s+and\\s+DRRF\\s+\\(\\d+%\\)\\s+ETB\\s+(?<disasterRecovery>[\\d,.]+)\\.\\s+Your\\s+current\\s+balance\\s+is\\s+ETB\\s+(?<balance>[\\d,.]+)",
+    "type": "DEBIT",
+    "description": "Dashen Transfer Debit (with Service Charge, VAT, DRRF)",
+    "refRequired": true,
+    "hasAccount": true
+  },
+  {
+    "bankId": 4,
+    "senderId": "Dashen",
     "regex": "ETB\\s+(?<amount>[\\d,.]+)\\s+has\\s+been\\s+debited\\s+from\\s+your\\s+account\\s+(?<account>[\\d\\*]+).*?on\\s+(?<date>\\d{4}-\\d{2}-\\d{2})\\s+at\\s+\\d{2}:\\d{2}:\\d{2}.*?current\\s+balance\\s+is\\s+ETB\\s+(?<balance>[\\d,.]+).*?receipt\\/+(?<reference>[A-Z0-9]+)",
     "type": "DEBIT",
     "description": "Dashen Telebirr Transfer Debit (with Receipt Ref)",
@@ -2315,6 +2358,26 @@
     "mapping": {
       "amount": 1,
       "outstandingDebt": 2
+    }
+  },
+  {
+    "bankId": 6,
+    "senderId": "telebirr",
+    "regex": "ውድ\\s*[^\\s]+\\s+ወደ\\s+(?<receiver>[^(\\n]+?)\\((?<receiverAccount>[\\d*Xx]+)\\)\\s+(?<amount>[\\d,]+(?:\\.\\d+)?)\\s+ብር\\s+በ\\s+(?<time>\\d{2}\\/\\d{2}\\/\\d{4}\\s+\\d{2}:\\d{2}:\\d{2})\\s+ልከዋል።\\s*የሂሳብ\\s+እንቅስቃሴ\\s+ቁጥርዎ\\s+(?<reference>[A-Z0-9@.-]+)\\s+ነ[ውዉ]።(?:\\s*የአገልግሎት\\s+ክፍያው\\s+(?<serviceCharge>[\\d,]+(?:\\.\\d+)?)\\s+ብር\\s*[፤;]\\s*የአገልግሎት\\s+ክፍያው\\s+15%\\s+VAT\\s+(?<vat>[\\d,]+(?:\\.\\d+)?)\\s+ብር\\s+ነ[ውዉ]።)?[\\s\\S]*?ቀሪ\\s+ሂሳብ\\s+(?<balance>-?[\\d,]+(?:\\.\\d+)?)\\s+ብር",
+    "type": "DEBIT",
+    "description": "Telebirr Amharic P2P Transfer (with Service Charge & VAT)",
+    "refRequired": true,
+    "hasAccount": true,
+    "hasFees": true,
+    "mapping": {
+      "receiver": 1,
+      "receiverAccount": 2,
+      "amount": 3,
+      "time": 4,
+      "reference": 5,
+      "serviceCharge": 6,
+      "vat": 7,
+      "balance": 8
     }
   },
   {

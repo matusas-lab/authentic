@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+set -e
+
+npm run check:guards
+npm run lint
+npm run typecheck
