@@ -5,11 +5,25 @@ import { ObservablePersistMMKVv4 } from "../repositories/mmkv_persistence";
 
 export const MAX_QUICK_CATEGORIZE_PER_FLOW = 3;
 
+export const BUSINESS_MEMBER_ROLES = [
+  "owner",
+  "admin",
+  "manager",
+  "cashier",
+  "viewer",
+] as const;
+export type BusinessMemberRole = (typeof BUSINESS_MEMBER_ROLES)[number];
+
+export const DEFAULT_QUICK_CATEGORIZE_ROLES: readonly BusinessMemberRole[] = [
+  "owner",
+];
+
 export interface NotificationSettingsState {
   transactionAlertsEnabled: boolean;
   failedParseAlertsEnabled: boolean;
   quickCategorizeIncomeIds: string[];
   quickCategorizeExpenseIds: string[];
+  quickCategorizeAllowedRoles: BusinessMemberRole[];
   dailySummaryEnabled: boolean;
   dailySummaryHour: number;
   dailySummaryMinute: number;
@@ -22,6 +36,7 @@ const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettingsState = {
   failedParseAlertsEnabled: true,
   quickCategorizeIncomeIds: [],
   quickCategorizeExpenseIds: [],
+  quickCategorizeAllowedRoles: [...DEFAULT_QUICK_CATEGORIZE_ROLES],
   dailySummaryEnabled: true,
   dailySummaryHour: 20,
   dailySummaryMinute: 0,
@@ -45,9 +60,18 @@ export const dailySummaryTimeFormatted$ = computed(() => {
   return formatSummaryTime(hour, minute);
 });
 
+function clampSummaryComponent(
+  value: number,
+  max: number,
+  fallback: number,
+): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(max, Math.floor(value)));
+}
+
 export function formatSummaryTime(hour: number, minute: number): string {
-  const clampedHour = Math.max(0, Math.min(23, Math.floor(hour)));
-  const clampedMinute = Math.max(0, Math.min(59, Math.floor(minute)));
+  const clampedHour = clampSummaryComponent(hour, 23, 20);
+  const clampedMinute = clampSummaryComponent(minute, 59, 0);
   const period = clampedHour >= 12 ? "PM" : "AM";
   const displayHour = clampedHour % 12 === 0 ? 12 : clampedHour % 12;
   const paddedMinute = String(clampedMinute).padStart(2, "0");
@@ -67,8 +91,8 @@ export function setDailySummaryEnabled(enabled: boolean): void {
 }
 
 export function setDailySummaryTime(hour: number, minute: number): void {
-  const clampedHour = Math.max(0, Math.min(23, Math.floor(hour)));
-  const clampedMinute = Math.max(0, Math.min(59, Math.floor(minute)));
+  const clampedHour = clampSummaryComponent(hour, 23, 20);
+  const clampedMinute = clampSummaryComponent(minute, 59, 0);
   notificationSettingsProvider$.dailySummaryHour.set(clampedHour);
   notificationSettingsProvider$.dailySummaryMinute.set(clampedMinute);
 }
@@ -113,6 +137,44 @@ export function setQuickCategorizeCategories(
       ? notificationSettingsProvider$.quickCategorizeIncomeIds
       : notificationSettingsProvider$.quickCategorizeExpenseIds;
   target$.set(categoryIds.slice(0, MAX_QUICK_CATEGORIZE_PER_FLOW));
+}
+
+function resolveAllowedQuickCategorizeRoles(): BusinessMemberRole[] {
+  const stored = notificationSettingsProvider$.quickCategorizeAllowedRoles.peek();
+  return Array.isArray(stored) ? stored : [...DEFAULT_QUICK_CATEGORIZE_ROLES];
+}
+
+function isBusinessMemberRole(value: string): value is BusinessMemberRole {
+  return (BUSINESS_MEMBER_ROLES as readonly string[]).includes(value);
+}
+
+export function isNotificationCategorizationAllowedForRole(
+  role: BusinessMemberRole | string | null | undefined = "owner",
+): boolean {
+  const normalized = (role ?? "owner").trim().toLowerCase();
+  if (!isBusinessMemberRole(normalized)) {
+    return false;
+  }
+  return resolveAllowedQuickCategorizeRoles().includes(normalized);
+}
+
+export function setNotificationCategorizationRoleEnabled(
+  role: BusinessMemberRole,
+  enabled: boolean,
+): void {
+  const current = resolveAllowedQuickCategorizeRoles();
+  if (enabled) {
+    if (!current.includes(role)) {
+      notificationSettingsProvider$.quickCategorizeAllowedRoles.set([
+        ...current,
+        role,
+      ]);
+    }
+    return;
+  }
+  notificationSettingsProvider$.quickCategorizeAllowedRoles.set(
+    current.filter((item) => item !== role),
+  );
 }
 
 export function resetNotificationSettingsForTests(): void {

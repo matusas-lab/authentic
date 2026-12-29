@@ -1,7 +1,11 @@
 import { computed, observable } from "@legendapp/state";
 import { persistObservable } from "@legendapp/state/persist";
 import type { Branch } from "../models/branch";
-import type { Business } from "../models/business";
+import {
+  type Business,
+  DEFAULT_PREAUTH_BUSINESS_ID,
+  isBusinessSuspended,
+} from "../models/business";
 import { ObservablePersistMMKVv4 } from "../repositories/mmkv_persistence";
 
 export type AppThemeMode = "system" | "light" | "dark";
@@ -43,6 +47,43 @@ export const activeBusiness$ = computed<Business | null>(() => {
   if (!id) return null;
   return businessProvider$.businesses.get()[id] ?? null;
 });
+
+/**
+ * Reactive entitlement selector: `true` when the active business is suspended.
+ */
+export const isBusinessSuspended$ = computed<boolean>(() =>
+  isBusinessSuspended(activeBusiness$.get()),
+);
+
+/**
+ * Reactive entitlement selector: `true` when an authenticated (non-preauth)
+ * active business exists and is not suspended. Local offline ledger and SMS
+ * ingestion remain available regardless of this selector.
+ */
+export const canUsePaidFeatures$ = computed<boolean>(() => {
+  const business = activeBusiness$.get();
+  if (!business || business.id === DEFAULT_PREAUTH_BUSINESS_ID) {
+    return false;
+  }
+  return !isBusinessSuspended(business);
+});
+
+/**
+ * Matches records belonging to `activeBusinessId` and either `activeBranchId`
+ * (when a branch is selected) or business-wide (`branch_id == null`).
+ */
+export function matchesActiveBusinessBranchScope(
+  row: { business_id: string; branch_id: string | null },
+  activeBusinessId: string,
+  activeBranchId: string | null,
+): boolean {
+  return (
+    row.business_id === activeBusinessId &&
+    (activeBranchId == null ||
+      row.branch_id === activeBranchId ||
+      row.branch_id == null)
+  );
+}
 
 export const activeBranch$ = computed<Branch | null>(() => {
   const id = businessProvider$.activeBranchId.get();

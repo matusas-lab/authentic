@@ -4,14 +4,38 @@ import { createAccount } from "../../models/account";
 import { createBank } from "../../models/bank";
 import { DEFAULT_PREAUTH_MAIN_BRANCH_ID } from "../../models/branch";
 import { DEFAULT_PREAUTH_BUSINESS_ID } from "../../models/business";
+import { createCategory } from "../../models/category";
 import { createTransaction } from "../../models/transaction";
+import { autoCategoryRuleProvider$ } from "../../providers/auto_category_rule_provider";
 import {
+  resetNotificationSettingsForTests,
+  setNotificationCategorizationRoleEnabled,
+  setQuickCategorizeCategories,
+} from "../../providers/notification_settings_provider";
+import { transactionProvider$ } from "../../providers/transaction_provider";
+import {
+  clearCategories,
+  upsertCategory,
+} from "../../repositories/category_repository";
+import {
+  clearTransactions,
+  upsertTransaction,
+} from "../../repositories/transaction_repository";
+import {
+  listDiagnostics,
+  resetDiagnosticsForTests,
+} from "../../utils/device_diagnostics";
+import {
+  QUICK_CATEGORIZE_ACTION_PREFIX,
   TRANSACTION_NOTIFICATION_CHANNEL_ID,
   arePermissionsGranted,
   dismissTransactionNotification,
+  handleNotificationActionResponse,
   requestPermissionsIfNeeded,
   resetNotificationServiceForTests,
+  sendTestSummaryNotification,
   showTransactionNotification,
+  startNotificationResponseListener,
 } from "../notification_service";
 import { findOwnedAccountTransferMatches } from "../owned_account_transfer_service";
 import { transactionsToSuppress } from "../self_transfer_notification_resolver";
@@ -19,9 +43,11 @@ import { transactionsToSuppress } from "../self_transfer_notification_resolver";
 interface MockNotificationsModule {
   __mockNotificationState: {
     channels: Map<string, Notifications.NotificationChannelInput>;
+    categories: Map<string, Notifications.NotificationAction[]>;
     scheduled: Notifications.NotificationRequestInput[];
     dismissed: string[];
   };
+  __emitNotificationResponse: (response: Notifications.NotificationResponse) => void;
   __resetNotificationsMock: () => void;
 }
 
@@ -248,6 +274,298 @@ describe("Local Notifications & Self-Transfer Suppression", () => {
 
     getPermsSpy.mockRestore();
     reqPermsSpy.mockRestore();
+  });
+
+  it("includes category label in Owner mode when categorized and attaches up to 3 quick-categorize actions when uncategorized, omitting both in Cashier mode", async () => {
+    clearCategories();
+    clearTransactions();
+    autoCategoryRuleProvider$.byId.set({});
+    resetNotificationSettingsForTests();
+
+    const salesCat = createCategory({
+      business_id: businessId,
+      name: "Product Sales",
+      flow: "income",
+    });
+    const clientCat = createCategory({
+      business_id: businessId,
+      name: "Client Payment",
+      flow: "income",
+    });
+    upsertCategory(salesCat);
+    upsertCategory(clientCat);
+    setQuickCategorizeCategories("income", [salesCat.id, clientCat.id]);
+
+    // 1. Categorized transaction in Owner mode: shows category label, no quick-categorize actions
+    const categorizedTx = createTransaction({
+      business_id: businessId,
+      branch_id: branchId,
+      bank_id: 1,
+      amount: 1200,
+      type: "CREDIT",
+      creditor: "Mekdes",
+      reference: "FT-CAT-1",
+      category_id: salesCat.id,
+      source_fingerprint: "fp-cat-1",
+    });
+    await showTransactionNotification({ transaction: categorizedTx, bank: cbe });
+    const catReq = mockNotifications.__mockNotificationState.scheduled.at(-1)!;
+    expect(catReq.content.body).toContain("Product Sales");
+    expect(catReq.content.categoryIdentifier).toBeUndefined();
+
+    // 2. Uncategorized transaction in Owner mode: attaches quick-categorize actions and handles tap
+    const uncatTx = createTransaction({
+      business_id: businessId,
+      branch_id: branchId,
+      bank_id: 1,
+      amount: 850,
+      type: "CREDIT",
+      creditor: "Dawit",
+      reference: "FT-UNCAT-1",
+      source_fingerprint: "fp-uncat-1",
+    });
+    upsertTransaction(uncatTx);
+
+    await showTransactionNotification({ transaction: uncatTx, bank: cbe });
+    const uncatReq = mockNotifications.__mockNotificationState.scheduled.at(-1)!;
+    expect(uncatReq.content.categoryIdentifier).toBe("tx_quick_cat_income");
+    const registeredActions =
+      mockNotifications.__mockNotificationState.categories.get(
+        "tx_quick_cat_income",
+      ) ?? [];
+    expect(registeredActions).toHaveLength(2);
+    expect(registeredActions[0]?.buttonTitle).toBe("Product Sales");
+
+    const sub = startNotificationResponseListener();
+    const responsePayload = {
+      actionIdentifier: `${QUICK_CATEGORIZE_ACTION_PREFIX}${salesCat.id}`,
+      notification: {
+        request: {
+          identifier: uncatReq.identifier!,
+          content: uncatReq.content as Notifications.NotificationContent,
+          trigger: null,
+        },
+        date: Date.now(),
+      },
+    } as Notifications.NotificationResponse;
+    mockNotifications.__emitNotificationResponse(responsePayload);
+    await new Promise((r) => setTimeout(r, 10));
+    sub.remove();
+    expect(
+      transactionProvider$.byId[uncatTx.id].peek()?.category_id,
+    ).toBe(salesCat.id);
+    // Verify direct handler return value as well
+    expect(await handleNotificationActionResponse(responsePayload)).toBe(true);
+    expect(Object.keys(autoCategoryRuleProvider$.byId.peek())).toHaveLength(0);
+    expect(mockNotifications.__mockNotificationState.dismissed).toContain(
+      uncatReq.identifier,
+    );
+
+    // 3. Cashier mode (`memberRole: "cashier"`): omits both category label and quick-categorize actions
+    await showTransactionNotification({
+      transaction: categorizedTx,
+      bank: cbe,
+      memberRole: "cashier",
+    });
+    const cashierCatReq =
+      mockNotifications.__mockNotificationState.scheduled.at(-1)!;
+    expect(cashierCatReq.content.body).not.toContain("Product Sales");
+    expect(cashierCatReq.content.categoryIdentifier).toBeUndefined();
+
+    await showTransactionNotification({
+      transaction: uncatTx,
+      bank: cbe,
+      memberRole: "cashier",
+    });
+    const cashierUncatReq =
+      mockNotifications.__mockNotificationState.scheduled.at(-1)!;
+    expect(cashierUncatReq.content.categoryIdentifier).toBeUndefined();
+
+    // 4. Role-based access: manager is off by default, enabled when owner grants manager role
+    await showTransactionNotification({
+      transaction: categorizedTx,
+      bank: cbe,
+      memberRole: "manager",
+    });
+    expect(
+      mockNotifications.__mockNotificationState.scheduled.at(-1)!.content.body,
+    ).not.toContain("Product Sales");
+
+    setNotificationCategorizationRoleEnabled("manager", true);
+    await showTransactionNotification({
+      transaction: categorizedTx,
+      bank: cbe,
+      memberRole: "manager",
+    });
+    expect(
+      mockNotifications.__mockNotificationState.scheduled.at(-1)!.content.body,
+    ).toContain("Product Sales");
+
+    await showTransactionNotification({
+      transaction: uncatTx,
+      bank: cbe,
+      memberRole: "cashier",
+    });
+    expect(
+      mockNotifications.__mockNotificationState.scheduled.at(-1)!.content
+        .categoryIdentifier,
+    ).toBeUndefined();
+
+    // 5. Partial record with category_ids populated and category_id: null is treated as categorized
+    const idsOnlyTx = createTransaction({
+      business_id: businessId,
+      branch_id: branchId,
+      bank_id: 1,
+      amount: 600,
+      type: "CREDIT",
+      creditor: "Mekdes",
+      reference: "FT-IDS-ONLY",
+      category_id: null,
+      category_ids: [salesCat.id],
+      source_fingerprint: "fp-ids-only",
+    });
+    await showTransactionNotification({ transaction: idsOnlyTx, bank: cbe });
+    const idsOnlyReq = mockNotifications.__mockNotificationState.scheduled.at(-1)!;
+    expect(idsOnlyReq.content.body).toContain("Product Sales");
+    expect(idsOnlyReq.content.categoryIdentifier).toBeUndefined();
+  });
+
+  it("coalesces concurrent requestPermissionsIfNeeded calls to a single OS prompt", async () => {
+    resetNotificationServiceForTests();
+    resetDiagnosticsForTests();
+    mockNotifications.__resetNotificationsMock();
+
+    const getPermsSpy = jest
+      .spyOn(Notifications, "getPermissionsAsync")
+      .mockResolvedValue({
+        status: Notifications.PermissionStatus.UNDETERMINED,
+        expires: "never",
+        granted: false,
+        canAskAgain: true,
+      });
+
+    let resolvePrompt!: (value: Notifications.PermissionResponse) => void;
+    const reqPermsSpy = jest
+      .spyOn(Notifications, "requestPermissionsAsync")
+      .mockImplementation(
+        () =>
+          new Promise<Notifications.PermissionResponse>((resolve) => {
+            resolvePrompt = resolve;
+          }),
+      );
+
+    const p1 = requestPermissionsIfNeeded();
+    const p2 = requestPermissionsIfNeeded();
+
+    // Yield until getPermissionsAsync resolves inside the single coalesced flow
+    await new Promise((r) => setTimeout(r, 0));
+    expect(reqPermsSpy).toHaveBeenCalledTimes(1);
+
+    resolvePrompt({
+      status: Notifications.PermissionStatus.GRANTED,
+      expires: "never",
+      granted: true,
+      canAskAgain: true,
+    });
+
+    await expect(Promise.all([p1, p2])).resolves.toEqual([true, true]);
+
+    getPermsSpy.mockRestore();
+    reqPermsSpy.mockRestore();
+  });
+
+  it("degrades cleanly on API 24 channel/category/rich-schedule errors and handles missing tx actions", async () => {
+    resetNotificationServiceForTests();
+    resetDiagnosticsForTests();
+    mockNotifications.__resetNotificationsMock();
+
+    const channelSpy = jest
+      .spyOn(Notifications, "setNotificationChannelAsync")
+      .mockRejectedValueOnce(new Error("Channels unsupported on API 24"));
+    const categorySpy = jest
+      .spyOn(Notifications, "setNotificationCategoryAsync")
+      .mockRejectedValueOnce(new Error("Category registration failed"));
+
+    const scheduleSpy = jest
+      .spyOn(Notifications, "scheduleNotificationAsync")
+      .mockRejectedValueOnce(new Error("Rich vibration option rejected"))
+      .mockImplementationOnce(async (request) => {
+        mockNotifications.__mockNotificationState.scheduled.push(request);
+        return "fallback-notif-id";
+      });
+
+    const cat = createCategory({
+      business_id: businessId,
+      name: "Utilities",
+      flow: "expense",
+    });
+    upsertCategory(cat);
+    setQuickCategorizeCategories("expense", [cat.id]);
+
+    const tx = createTransaction({
+      business_id: businessId,
+      branch_id: branchId,
+      bank_id: 1,
+      amount: 120,
+      type: "DEBIT",
+      receiver: "Electric Utility",
+      reference: "FT-API24-1",
+      category_id: null,
+      source_fingerprint: "fp-api24-1",
+    });
+    const bank = createBank({
+      id: 1,
+      code: "CBE",
+      name: "Commercial Bank of Ethiopia",
+      short_name: "CBE",
+    });
+
+    const scheduledId = await showTransactionNotification({
+      transaction: tx,
+      bank,
+    });
+
+    expect(scheduledId).toBe("fallback-notif-id");
+    expect(scheduleSpy).toHaveBeenCalledTimes(2);
+    const fallbackReq = mockNotifications.__mockNotificationState.scheduled.at(-1)!;
+    expect(fallbackReq.trigger).toBeNull();
+    expect(fallbackReq.content.categoryIdentifier).toBeUndefined();
+
+    const codes = listDiagnostics().map((entry) => entry.code);
+    expect(codes).toContain("NOTIFICATION_CHANNEL_INIT_FAILED");
+    expect(codes).toContain("NOTIFICATION_CATEGORY_FAILED");
+    expect(codes).toContain("NOTIFICATION_SCHEDULE_DEGRADED");
+
+    const summaryId = await sendTestSummaryNotification("daily");
+    expect(summaryId).toBeTruthy();
+
+    const missingTxAction = await handleNotificationActionResponse({
+      actionIdentifier: `${QUICK_CATEGORIZE_ACTION_PREFIX}${cat.id}`,
+      notification: {
+        request: {
+          identifier: "tx:missing-ref",
+          content: {
+            title: null,
+            subtitle: null,
+            body: null,
+            categoryIdentifier: null,
+            sound: null,
+            data: { transactionId: "missing-tx-id" },
+          },
+          trigger: null,
+        },
+        date: Date.now(),
+      },
+    } as Notifications.NotificationResponse);
+
+    expect(missingTxAction).toBe(false);
+    expect(mockNotifications.__mockNotificationState.dismissed).not.toContain(
+      "tx:missing-ref",
+    );
+
+    channelSpy.mockRestore();
+    categorySpy.mockRestore();
+    scheduleSpy.mockRestore();
   });
 });
 

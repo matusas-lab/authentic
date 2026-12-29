@@ -8,12 +8,14 @@ import {
   MAX_QUICK_CATEGORIZE_PER_FLOW,
   dailySummaryTimeFormatted$,
   formatSummaryTime,
+  isNotificationCategorizationAllowedForRole,
   notificationSettingsProvider$,
   resetNotificationSettingsForTests,
   setDailySummaryEnabled,
   setDailySummaryTime,
   setFailedParseAlertsEnabled,
   setMonthlySummaryEnabled,
+  setNotificationCategorizationRoleEnabled,
   setTransactionAlertsEnabled,
   setWeeklySummaryEnabled,
   toggleQuickCategorizeCategory,
@@ -137,5 +139,18 @@ describe("M2-09 Notification Settings Provider & Category Repository Helpers", (
       flow: "income",
     });
     expect(customIncome.flow).toBe("income");
+  });
+
+  it("defaults notification categorization to owner only and allows toggling other roles", () => {
+    expect(isNotificationCategorizationAllowedForRole("owner")).toBe(true);
+    expect(isNotificationCategorizationAllowedForRole("manager")).toBe(false);
+    expect(isNotificationCategorizationAllowedForRole("cashier")).toBe(false);
+
+    setNotificationCategorizationRoleEnabled("manager", true);
+    expect(isNotificationCategorizationAllowedForRole("manager")).toBe(true);
+    expect(isNotificationCategorizationAllowedForRole("cashier")).toBe(false);
+
+    setNotificationCategorizationRoleEnabled("manager", false);
+    expect(isNotificationCategorizationAllowedForRole("manager")).toBe(false);
   });
 });

@@ -1,14 +1,20 @@
 import {
   businessProvider$,
   calendarMode$,
+  canUsePaidFeatures$,
   cycleThemeMode,
   getCalendarModeLabel,
   getThemeModeLabel,
+  isBusinessSuspended$,
   resolveTamaguiThemeName,
   setCalendarMode,
   setThemeMode,
   themeMode$,
 } from "@/providers/business_provider";
+import {
+  createBusiness,
+  createDefaultPreauthBusiness,
+} from "@/models/business";
 
 describe("business_provider theme & calendar preferences", () => {
   beforeEach(() => {
@@ -60,5 +66,56 @@ describe("business_provider theme & calendar preferences", () => {
     expect(getThemeModeLabel("system")).toBe("System");
     expect(getThemeModeLabel("light")).toBe("Light");
     expect(getThemeModeLabel("dark")).toBe("Dark");
+  });
+});
+
+describe("business_provider entitlement selectors", () => {
+  beforeEach(() => {
+    businessProvider$.set({
+      businesses: {},
+      branches: {},
+      activeBusinessId: null,
+      activeBranchId: null,
+      themeMode: "dark",
+      calendarMode: "gc",
+    });
+  });
+
+  it("returns false for both selectors when no active business is set", () => {
+    expect(isBusinessSuspended$.peek()).toBe(false);
+    expect(canUsePaidFeatures$.peek()).toBe(false);
+  });
+
+  it("returns false for canUsePaidFeatures$ on the pre-auth local seed business", () => {
+    const preauth = createDefaultPreauthBusiness();
+    businessProvider$.businesses[preauth.id].set(preauth);
+    businessProvider$.activeBusinessId.set(preauth.id);
+
+    expect(isBusinessSuspended$.peek()).toBe(false);
+    expect(canUsePaidFeatures$.peek()).toBe(false);
+  });
+
+  it("allows paid features when an authenticated business is active and gates them when suspended", () => {
+    const activeBiz = createBusiness({
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "Selam Mart",
+      code: "SELAM",
+      status: "active",
+    });
+    businessProvider$.businesses[activeBiz.id].set(activeBiz);
+    businessProvider$.activeBusinessId.set(activeBiz.id);
+
+    expect(isBusinessSuspended$.peek()).toBe(false);
+    expect(canUsePaidFeatures$.peek()).toBe(true);
+
+    businessProvider$.businesses[activeBiz.id].set({
+      ...activeBiz,
+      status: "suspended",
+      suspension_reason: "subscription_expired",
+      suspended_at: "2026-12-29T00:00:00.000Z",
+    });
+
+    expect(isBusinessSuspended$.peek()).toBe(true);
+    expect(canUsePaidFeatures$.peek()).toBe(false);
   });
 });
