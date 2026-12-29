@@ -10,8 +10,14 @@ import {
   parseBankColors,
   parseBankFromJson,
   parseBankSenderIds,
+  remoteBankRowSchema,
 } from "../models/bank";
 import { getMmkvStorage } from "../repositories/mmkv_persistence";
+import { resolveSupabaseRemoteClient } from "../repositories/supabase_remote_plugin";
+import { recordDiagnostic } from "../utils/device_diagnostics";
+import { hasInternetConnection, raceWithAbortTimeout } from "./network_service";
+
+export { hasInternetConnection };
 
 export interface GetBanksOptions {
   allowRemoteFetch?: boolean;
@@ -36,9 +42,16 @@ const canonicalLocalBankImages: Record<number, string> = {
   [cbeBirrBankId]: "assets/images/cbebirr.png",
 };
 let assetBanksCache: Bank[] | null = null;
+let banksCacheVersion = 0;
+
+export function getBanksCacheVersion(): number {
+  return banksCacheVersion;
+}
+
+export const BANK_CONFIG_STORAGE_ID = "bank-config-storage";
 
 function getStorage() {
-  return getMmkvStorage("bank-config-storage");
+  return getMmkvStorage(BANK_CONFIG_STORAGE_ID);
 }
 
 export function filterCashBanks(banks: readonly Bank[]): Bank[] {
@@ -94,7 +107,10 @@ export function applyCanonicalLocalBankImages(banks: readonly Bank[]): Bank[] {
   return banks.map(withCanonicalLocalBankImage);
 }
 
-export function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+export function sameStringList(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[i]) return false;
@@ -238,6 +254,70 @@ export function normalizeKnownBankAliases(banks: readonly Bank[]): Bank[] {
   return applyCanonicalLocalBankImages(normalized);
 }
 
+export function filterActiveBanks(banks: readonly Bank[]): Bank[] {
+  return banks.filter((bank) => bank.is_active !== false);
+}
+
+export function getCachedBanksRaw(): Bank[] {
+  try {
+    const cached = getStorage().getString(MMKV_BANKS_KEY);
+    if (!cached) return [];
+    return parseBanksFromJson(cached);
+  } catch (err) {
+    recordDiagnostic({
+      category: "storage_open",
+      severity: "warn",
+      code: "BANKS_CACHE_READ_FAILED",
+      error: err,
+    });
+    return [];
+  }
+}
+
+export function getCachedOrBundledBanksSync(): Bank[] {
+  try {
+    const cached = getStorage().getString(MMKV_BANKS_KEY);
+    if (cached) {
+      const parsed = parseBanksFromJson(cached);
+      if (parsed.length > 0) {
+        return filterActiveBanks(
+          normalizeKnownBankAliases(filterCashBanks(parsed)),
+        );
+      }
+    }
+  } catch (err) {
+    recordDiagnostic({
+      category: "storage_open",
+      severity: "warn",
+      code: "BANKS_CACHE_READ_FAILED",
+      error: err,
+    });
+    // Fallback to bundled asset banks
+  }
+
+  if (assetBanksCache != null) {
+    return filterActiveBanks(assetBanksCache);
+  }
+
+  try {
+    const asset = bank_patterns["banks"];
+    const body = typeof asset === "string" ? asset : JSON.stringify(asset);
+    const banks = normalizeKnownBankAliases(
+      filterCashBanks(parseBanksFromJson(body)),
+    );
+    assetBanksCache = banks;
+    return filterActiveBanks(banks);
+  } catch (err) {
+    recordDiagnostic({
+      category: "storage_open",
+      severity: "error",
+      code: "BANKS_ASSET_PARSE_FAILED",
+      error: err,
+    });
+    return [];
+  }
+}
+
 export async function loadAssetBanks(bundledJson?: unknown): Promise<Bank[]> {
   if (bundledJson == null && assetBanksCache != null) {
     return assetBanksCache;
@@ -262,7 +342,13 @@ export async function loadAssetBanks(bundledJson?: unknown): Promise<Bank[]> {
       assetBanksCache = banks;
     }
     return banks;
-  } catch {
+  } catch (err) {
+    recordDiagnostic({
+      category: "storage_open",
+      severity: "error",
+      code: "BANKS_ASSET_LOAD_FAILED",
+      error: err,
+    });
     return [];
   }
 }
@@ -271,28 +357,34 @@ export async function getBanks(options?: GetBanksOptions): Promise<Bank[]> {
   const allowRemoteFetch = options?.allowRemoteFetch ?? true;
 
   // 1. Try cached MMKV banks merged with bundled assets
-  const cachedRaw = getStorage().getString(MMKV_BANKS_KEY);
-  if (cachedRaw) {
-    try {
+  try {
+    const cachedRaw = getStorage().getString(MMKV_BANKS_KEY);
+    if (cachedRaw) {
       const parsedBanks = parseBanksFromJson(cachedRaw);
       if (parsedBanks.length > 0) {
+        const preservedCash = parsedBanks.filter(
+          (b) => b.id === CashConstants.BANK_ID,
+        );
         const filteredBanks = filterCashBanks(parsedBanks);
         const normalizedBanks = normalizeKnownBankAliases(filteredBanks);
         const assetBanks = await loadAssetBanks(options?.bundledJson);
         const banks = normalizeKnownBankAliases(
           mergeAssetBankDefinitions(normalizedBanks, assetBanks),
         );
-        if (
-          !sameBankLists(filteredBanks, banks) ||
-          filteredBanks.length !== parsedBanks.length
-        ) {
-          await saveBanks(banks);
+        if (!sameBankLists(filteredBanks, banks)) {
+          await saveBanks([...preservedCash, ...banks]);
         }
-        return banks;
+        return filterActiveBanks(banks);
       }
-    } catch {
-      // Fall through to remote/assets
     }
+  } catch (err) {
+    recordDiagnostic({
+      category: "storage_open",
+      severity: "warn",
+      code: "BANKS_CACHE_READ_FAILED",
+      error: err,
+    });
+    // Fall through to remote/assets
   }
 
   // 2. Try remote fetch when allowed
@@ -300,16 +392,20 @@ export async function getBanks(options?: GetBanksOptions): Promise<Bank[]> {
     const hasInternet = await hasInternetConnection();
     if (hasInternet) {
       try {
-        const remoteBanks = await fetchRemoteBanks();
+        const remoteBanks = await fetchRemoteBanksStrict();
         if (remoteBanks.length > 0) {
-          const assetBanks = await loadAssetBanks(options?.bundledJson);
-          const merged = normalizeKnownBankAliases(
-            mergeAssetBankDefinitions(remoteBanks, assetBanks),
+          return await mergeAndSaveRemoteBanks(
+            remoteBanks,
+            options?.bundledJson,
           );
-          await saveBanks(merged);
-          return merged;
         }
-      } catch {
+      } catch (err) {
+        recordDiagnostic({
+          category: "sync",
+          severity: "warn",
+          code: "REMOTE_BANKS_FETCH_FAILED",
+          error: err,
+        });
         // Fallback to assets
       }
     }
@@ -320,24 +416,7 @@ export async function getBanks(options?: GetBanksOptions): Promise<Bank[]> {
   if (assetBanks.length > 0) {
     await saveBanks(assetBanks);
   }
-  return assetBanks;
-}
-
-export async function hasInternetConnection(): Promise<boolean> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 3000);
-
-  try {
-    const response = await fetch("https://www.google.com", {
-      method: "HEAD",
-      signal: controller.signal,
-    });
-    return response.status === 200 || response.ok;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  return filterActiveBanks(assetBanks);
 }
 
 export function parseBanksFromJson(body: string): Bank[] {
@@ -378,33 +457,81 @@ export function parseBanksFromJson(body: string): Bank[] {
   return [];
 }
 
-export async function fetchRemoteBanks(): Promise<Bank[]> {
-  const url = "https://sms-parsing-visualizer.vercel.app/banks.json";
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-  try {
-    const response = await fetch(url, {
-      method: "GET",
-      signal: controller.signal,
-    });
-
-    if (response.status === 200) {
-      const responseText = await response.text();
-      return normalizeKnownBankAliases(
-        filterCashBanks(parseBanksFromJson(responseText)),
-      );
+async function fetchRemoteBanksStrict(): Promise<Bank[]> {
+  const { client, configured } = resolveSupabaseRemoteClient();
+  if (!configured) {
+    throw new Error("Supabase is not configured for remote bank sync.");
+  }
+  const outcome = await raceWithAbortTimeout({
+    timeoutMs: 10_000,
+    timeoutMessage: "Remote banks fetch timed out (10000ms)",
+    run: () => client.from("banks").select("*"),
+  });
+  if (outcome.error) {
+    throw new Error(`Remote banks fetch failed: ${outcome.error.message}`);
+  }
+  const rows = Array.isArray(outcome.data)
+    ? (outcome.data as Record<string, unknown>[])
+    : [];
+  const parsed: Bank[] = [];
+  for (const row of rows) {
+    const check = remoteBankRowSchema.safeParse(row);
+    if (check.success) {
+      parsed.push(parseBankFromJson(check.data));
     }
+  }
+  if (parsed.length === 0) {
+    throw new Error("Remote banks payload contained no valid banks.");
+  }
+  return normalizeKnownBankAliases(parsed);
+}
+
+async function mergeAndSaveRemoteBanks(
+  remoteBanks: readonly Bank[],
+  bundledJson?: unknown,
+): Promise<Bank[]> {
+  const remoteCash = remoteBanks.filter(
+    (bank) => bank.id === CashConstants.BANK_ID,
+  );
+  const preservedCash =
+    remoteCash.length > 0
+      ? remoteCash
+      : getCachedBanksRaw().filter((bank) => bank.id === CashConstants.BANK_ID);
+
+  const assetBanks = await loadAssetBanks(bundledJson);
+  const merged = normalizeKnownBankAliases(
+    mergeAssetBankDefinitions(filterCashBanks(remoteBanks), assetBanks),
+  );
+  await saveBanks([...preservedCash, ...merged]);
+  return filterActiveBanks(merged);
+}
+
+export async function fetchRemoteBanks(): Promise<Bank[]> {
+  try {
+    return await fetchRemoteBanksStrict();
+  } catch (err) {
+    recordDiagnostic({
+      category: "sync",
+      severity: "warn",
+      code: "REMOTE_BANKS_FETCH_FAILED",
+      error: err,
+    });
     return [];
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timeoutId);
   }
 }
 
 export async function saveBanks(banks: readonly Bank[]): Promise<void> {
-  getStorage().set(MMKV_BANKS_KEY, JSON.stringify(banks));
+  try {
+    getStorage().set(MMKV_BANKS_KEY, JSON.stringify(banks));
+    banksCacheVersion += 1;
+  } catch (err) {
+    recordDiagnostic({
+      category: "storage_write",
+      severity: "error",
+      code: "BANKS_CACHE_WRITE_FAILED",
+      error: err,
+    });
+  }
 }
 
 export async function syncRemoteConfig(
@@ -412,19 +539,24 @@ export async function syncRemoteConfig(
 ): Promise<void> {
   const hasInternet = await hasInternetConnection();
   if (!hasInternet) {
+    if (options?.showError) {
+      throw new Error("No internet connection. Connect and try again.");
+    }
     return;
   }
 
   try {
-    const remoteBanks = await fetchRemoteBanks();
+    const remoteBanks = await fetchRemoteBanksStrict();
     if (remoteBanks.length > 0) {
-      const assetBanks = await loadAssetBanks();
-      const merged = normalizeKnownBankAliases(
-        mergeAssetBankDefinitions(remoteBanks, assetBanks),
-      );
-      await saveBanks(merged);
+      await mergeAndSaveRemoteBanks(remoteBanks);
     }
   } catch (err) {
+    recordDiagnostic({
+      category: "sync",
+      severity: "warn",
+      code: "REMOTE_BANKS_SYNC_FAILED",
+      error: err,
+    });
     if (options?.showError) {
       throw err;
     }
@@ -434,12 +566,21 @@ export async function syncRemoteConfig(
 export async function initializeBanks(
   options?: InitializeBanksOptions,
 ): Promise<boolean> {
-  const cachedRaw = getStorage().getString(MMKV_BANKS_KEY);
-  if (cachedRaw) {
-    const existing = parseBanksFromJson(cachedRaw);
-    if (existing.length > 0) {
-      return false;
+  try {
+    const cachedRaw = getStorage().getString(MMKV_BANKS_KEY);
+    if (cachedRaw) {
+      const existing = parseBanksFromJson(cachedRaw);
+      if (existing.length > 0) {
+        return false;
+      }
     }
+  } catch (err) {
+    recordDiagnostic({
+      category: "storage_open",
+      severity: "warn",
+      code: "BANKS_CACHE_READ_FAILED",
+      error: err,
+    });
   }
 
   const hasInternet = await hasInternetConnection();
@@ -452,25 +593,23 @@ export async function initializeBanks(
   }
 
   try {
-    const remoteBanks = await fetchRemoteBanks();
+    const remoteBanks = await fetchRemoteBanksStrict();
     if (remoteBanks.length > 0) {
-      const assetBanks = await loadAssetBanks(options?.bundledJson);
-      const merged = normalizeKnownBankAliases(
-        mergeAssetBankDefinitions(remoteBanks, assetBanks),
-      );
-      await saveBanks(merged);
+      await mergeAndSaveRemoteBanks(remoteBanks, options?.bundledJson);
       return false;
     }
-    const assetBanks = await loadAssetBanks(options?.bundledJson);
-    if (assetBanks.length > 0) {
-      await saveBanks(assetBanks);
-    }
-    return false;
-  } catch {
-    const assetBanks = await loadAssetBanks(options?.bundledJson);
-    if (assetBanks.length > 0) {
-      await saveBanks(assetBanks);
-    }
-    return false;
+  } catch (err) {
+    recordDiagnostic({
+      category: "sync",
+      severity: "warn",
+      code: "REMOTE_BANKS_INIT_FAILED",
+      error: err,
+    });
   }
+
+  const assetBanks = await loadAssetBanks(options?.bundledJson);
+  if (assetBanks.length > 0) {
+    await saveBanks(assetBanks);
+  }
+  return false;
 }

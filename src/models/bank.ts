@@ -5,6 +5,14 @@ import type {
   TablesUpdate,
 } from "../lib/supabase/database.types";
 import { nowIsoString } from "./_id";
+import {
+  bundledBankEntrySchema,
+  formatZodIssues,
+  validateBundledBanks as validateRawBundledBanks,
+} from "./catalog_schemas.mjs";
+
+export { bundledBankEntrySchema };
+export type BundledBankEntry = z.infer<typeof bundledBankEntrySchema>;
 
 export type Bank = Tables<"banks">;
 export type BankInsert = TablesInsert<"banks">;
@@ -23,6 +31,22 @@ export const bankSchema = z.object({
   colors: z.string().nullable(),
   is_active: z.boolean(),
   created_at: z.string().min(1),
+  updated_at: z.string().min(1),
+});
+
+export const remoteBankRowSchema = z.object({
+  id: z.number().int().positive(),
+  code: z.string().trim().min(1),
+  name: z.string().trim().min(1),
+  short_name: z.string().trim().min(1),
+  sender_ids: z.string(),
+  logo_url: z.string().nullable().optional(),
+  mask_pattern: z.number().int().nullable().optional(),
+  uniform_masking: z.boolean().nullable().optional(),
+  sim_based: z.boolean().nullable().optional(),
+  colors: z.string().nullable().optional(),
+  is_active: z.boolean(),
+  created_at: z.string().min(1).optional(),
   updated_at: z.string().min(1),
 });
 
@@ -178,4 +202,35 @@ export function parseBankFromJson(json: Record<string, unknown>): Bank {
       ? { updated_at: json["updated_at"] }
       : {}),
   });
+}
+
+export interface ValidateBundledBanksResult {
+  banks: Bank[];
+  errors: string[];
+}
+
+/**
+ * Validates raw `assets/banks.json` payload against `bundledBankEntrySchema`,
+ * canonical `bankSchema` (via `parseBankFromJson`), and unique bank IDs.
+ */
+export function validateBundledBanks(
+  raw: unknown,
+): ValidateBundledBanksResult {
+  const { entries, errors: rawErrors } = validateRawBundledBanks(raw);
+  const banks: Bank[] = [];
+  const errors: string[] = [...rawErrors];
+
+  entries.forEach((entry, idx) => {
+    const parsed = parseBankFromJson(entry as Record<string, unknown>);
+    const canonicalCheck = bankSchema.safeParse(parsed);
+    if (!canonicalCheck.success) {
+      errors.push(
+        `Bank #${idx} (id=${entry.id}): ${formatZodIssues(canonicalCheck.error.issues)}`,
+      );
+      return;
+    }
+    banks.push(canonicalCheck.data);
+  });
+
+  return { banks, errors };
 }
