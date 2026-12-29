@@ -1,17 +1,20 @@
 import { observer } from "@legendapp/state/react";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react-native";
+import { Linking } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { TamaguiProvider, Theme } from "tamagui";
 import { createAccount } from "@/models/account";
 import { createBranch } from "@/models/branch";
 import { createBusiness } from "@/models/business";
 import { createTransaction } from "@/models/transaction";
+import { authState$ } from "@/providers/auth_provider";
 import {
   businessProvider$,
   calendarMode$,
@@ -123,7 +126,7 @@ describe("M2-08 Business Settings, Theme & kenat GC/EC Calendar", () => {
 
     const themeRow = screen.getByTestId("settings-theme-row");
     expect(screen.getByTestId("settings-safe-area").props.style).toMatchObject({
-      backgroundColor: "#111315",
+      backgroundColor: "hsla(0, 0%, 0%, 1)",
     });
 
     await fireEvent.press(themeRow);
@@ -133,7 +136,7 @@ describe("M2-08 Business Settings, Theme & kenat GC/EC Calendar", () => {
       expect(
         screen.getByTestId("settings-safe-area").props.style,
       ).toMatchObject({
-        backgroundColor: "#111315",
+        backgroundColor: "hsla(0, 0%, 0%, 1)",
       });
     });
 
@@ -144,7 +147,7 @@ describe("M2-08 Business Settings, Theme & kenat GC/EC Calendar", () => {
       expect(
         screen.getByTestId("settings-safe-area").props.style,
       ).toMatchObject({
-        backgroundColor: "#F8FAFC",
+        backgroundColor: "hsla(0, 0%, 100%, 1)",
       });
     });
 
@@ -155,7 +158,7 @@ describe("M2-08 Business Settings, Theme & kenat GC/EC Calendar", () => {
       expect(
         screen.getByTestId("settings-safe-area").props.style,
       ).toMatchObject({
-        backgroundColor: "#111315",
+        backgroundColor: "hsla(0, 0%, 0%, 1)",
       });
     });
   });
@@ -231,5 +234,134 @@ describe("M2-08 Business Settings, Theme & kenat GC/EC Calendar", () => {
     await waitFor(() => {
       expect(screen.getByText(expectedEc)).toBeTruthy();
     });
+  });
+});
+
+describe("M4T9-3 Live Business status badge & owner reactivation request card", () => {
+  beforeEach(() => {
+    clearAccounts();
+    clearTransactions();
+    authState$.set({
+      claims: { sub: "user-owner-1" },
+      profile: {
+        id: "member-1",
+        business_id: BUSINESS_ID,
+        role: "owner",
+        display_name: "Owner",
+        status: "active",
+      },
+      isLoading: false,
+    });
+    const business = createBusiness({
+      id: BUSINESS_ID,
+      name: "Selam Mart",
+      code: "SELAM",
+      status: "active",
+    });
+    const branch = createBranch({
+      id: BRANCH_ID,
+      business_id: BUSINESS_ID,
+      name: "Bole Branch",
+      is_main: true,
+    });
+    businessProvider$.set({
+      businesses: { [business.id]: business },
+      branches: { [branch.id]: branch },
+      activeBusinessId: business.id,
+      activeBranchId: branch.id,
+      themeMode: "dark",
+      calendarMode: "gc",
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    authState$.set({
+      claims: undefined,
+      profile: undefined,
+      isLoading: true,
+    });
+  });
+
+  it("renders live Active/Suspended status badge and shows owner-only reactivation card when suspended", async () => {
+    await renderWithTamagui(<BusinessSettingsScreen />);
+
+    expect(screen.getByTestId("business-status-badge")).toBeTruthy();
+    expect(screen.getByText("Active")).toBeTruthy();
+    expect(screen.queryByTestId("business-reactivation-card")).toBeNull();
+
+    await act(async () => {
+      const current = businessProvider$.businesses[BUSINESS_ID].peek();
+      businessProvider$.businesses[BUSINESS_ID].set({
+        ...current,
+        status: "suspended",
+        suspension_reason: "subscription_expired",
+        suspended_at: "2026-12-29T00:00:00.000Z",
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Suspended")).toBeTruthy();
+      expect(screen.getByTestId("business-reactivation-card")).toBeTruthy();
+      expect(screen.getByText("Subscription expired")).toBeTruthy();
+      expect(screen.getByTestId("request-reactivation-button")).toBeTruthy();
+    });
+  });
+
+  it("hides the owner reactivation request card for non-owner members", async () => {
+    await act(async () => {
+      const current = businessProvider$.businesses[BUSINESS_ID].peek();
+      businessProvider$.businesses[BUSINESS_ID].set({
+        ...current,
+        status: "suspended",
+        suspension_reason: "payment_failed",
+        suspended_at: "2026-12-29T00:00:00.000Z",
+      });
+      authState$.profile.set({
+        id: "member-2",
+        business_id: BUSINESS_ID,
+        role: "cashier",
+        display_name: "Cashier",
+        status: "active",
+      });
+    });
+
+    await renderWithTamagui(<BusinessSettingsScreen />);
+
+    expect(screen.getByText("Suspended")).toBeTruthy();
+    expect(screen.queryByTestId("business-reactivation-card")).toBeNull();
+  });
+
+  it("opens a prefilled reactivation support request when the owner presses Request Reactivation", async () => {
+    const openUrlSpy = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true as never);
+
+    try {
+      await act(async () => {
+        const current = businessProvider$.businesses[BUSINESS_ID].peek();
+        businessProvider$.businesses[BUSINESS_ID].set({
+          ...current,
+          status: "suspended",
+          suspension_reason: "admin_suspended",
+          suspended_at: "2026-12-29T00:00:00.000Z",
+        });
+      });
+
+      await renderWithTamagui(<BusinessSettingsScreen />);
+
+      await fireEvent.press(screen.getByTestId("request-reactivation-button"));
+
+      await waitFor(() => {
+        expect(openUrlSpy).toHaveBeenCalledTimes(1);
+        const url = openUrlSpy.mock.calls[0]?.[0] ?? "";
+        expect(url).toContain("mailto:support@authentic.et");
+        expect(url).toContain("Selam%20Mart");
+        expect(url).toContain(BUSINESS_ID);
+        expect(screen.getByTestId("reactivation-request-feedback")).toBeTruthy();
+      });
+    } finally {
+      openUrlSpy.mockRestore();
+    }
   });
 });

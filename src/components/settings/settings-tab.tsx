@@ -2,11 +2,21 @@ import { observer } from "@legendapp/state/react";
 import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { type ReactNode, useState } from "react";
-import { Pressable } from "react-native";
+import { Linking, Pressable } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Card, ScrollView, Text, useTheme, XStack, YStack } from "tamagui";
+import {
+  Button,
+  Card,
+  ScrollView,
+  Text,
+  useTheme,
+  XStack,
+  YStack,
+} from "tamagui";
 
 import { CalendarPickerSheet } from "@/components/settings/calendar-picker-sheet";
+import { getBusinessSuspensionReasonLabel } from "@/models/business";
+import { authState$ } from "@/providers/auth_provider";
 import {
   activeBranch$,
   activeBusiness$,
@@ -15,6 +25,7 @@ import {
   cycleThemeMode,
   getCalendarModeLabel,
   getThemeModeLabel,
+  isBusinessSuspended$,
   themeMode$,
 } from "@/providers/business_provider";
 
@@ -69,8 +80,8 @@ function PreferenceRow({
   const theme = useTheme();
   const content = (
     <Card
-      bg="surface"
-      borderColor="borderColor"
+      bg="background-hover"
+      borderColor="border-color"
       borderWidth={1}
       rounded="5"
       p="3.5"
@@ -90,7 +101,7 @@ function PreferenceRow({
           <Text fontFamily="body" color="color" fontSize="5" fontWeight="700">
             {title}
           </Text>
-          <Text fontFamily="body" color="textSecondary" fontSize="2">
+          <Text fontFamily="body" color="placeholder-color" fontSize="2">
             {subtitle}
           </Text>
         </YStack>
@@ -102,7 +113,7 @@ function PreferenceRow({
               web: "chevron_right",
             }}
             size={16}
-            tintColor={theme.textSecondary.val}
+            tintColor={theme["placeholder-color"]?.val}
           />
         )}
       </XStack>
@@ -127,18 +138,46 @@ export const SettingsTab = observer(function SettingsTab() {
   const theme = useTheme();
   const activeBusiness = activeBusiness$.get();
   const activeBranch = activeBranch$.get();
+  const isSuspended = isBusinessSuspended$.get();
+  const memberRole = authState$.profile.get()?.role;
+  const isOwner = memberRole === "owner";
   const themeMode = themeMode$.get();
   const calendarMode = calendarMode$.get();
 
   const [calendarSheetOpen, setCalendarSheetOpen] = useState(false);
+  const [reactivationFeedback, setReactivationFeedback] = useState<
+    string | null
+  >(null);
 
   const businessName = activeBusiness?.name?.trim() || "My Shop";
   const branchName = activeBranch?.name?.trim() || "Main Branch";
   const businessInitial = businessName.charAt(0).toUpperCase() || "S";
+  const suspensionReasonLabel = getBusinessSuspensionReasonLabel(
+    activeBusiness?.suspension_reason,
+  );
+
+  const handleRequestReactivation = async () => {
+    const businessId = activeBusiness?.id ?? "unknown";
+    const subject = encodeURIComponent(`Reactivation Request: ${businessName}`);
+    const body = encodeURIComponent(
+      `Business: ${businessName}\nBusiness ID: ${businessId}\nReason: ${suspensionReasonLabel}\n\nPlease review and reactivate our business account.`,
+    );
+    const mailtoUrl = `mailto:support@authentic.et?subject=${subject}&body=${body}`;
+    try {
+      await Linking.openURL(mailtoUrl);
+      setReactivationFeedback(
+        "Reactivation request opened in your mail app (support@authentic.et).",
+      );
+    } catch {
+      setReactivationFeedback(
+        "Contact support@authentic.et with your business name to reactivate.",
+      );
+    }
+  };
 
   return (
     <SafeAreaView
-      style={{ flex: 1, backgroundColor: theme.background.val }}
+      style={{ flex: 1, backgroundColor: theme.background?.val }}
       testID="settings-safe-area"
     >
       <ScrollView
@@ -155,15 +194,15 @@ export const SettingsTab = observer(function SettingsTab() {
           >
             Business Settings
           </Text>
-          <Text fontFamily="body" color="textSecondary" fontSize="3">
+          <Text fontFamily="body" color="placeholder-color" fontSize="3">
             Preferences & settings.
           </Text>
         </YStack>
 
         {/* Active Business Context Card */}
         <Card
-          bg="surface"
-          borderColor="borderColor"
+          bg="background-hover"
+          borderColor="border-color"
           borderWidth={1}
           rounded="6"
           p="4"
@@ -174,7 +213,7 @@ export const SettingsTab = observer(function SettingsTab() {
               w="12"
               h="12"
               rounded="full"
-              bg="ctaLight"
+              bg="accent-background"
               items="center"
               justify="center"
             >
@@ -185,11 +224,11 @@ export const SettingsTab = observer(function SettingsTab() {
                   web: "storefront",
                 }}
                 size={22}
-                tintColor={theme.ctaLightText.val}
+                tintColor={theme["accent-color"]?.val}
                 fallback={
                   <Text
                     fontFamily="heading"
-                    color="ctaLightText"
+                    color="accent-color"
                     fontSize="7"
                     fontWeight="800"
                   >
@@ -207,35 +246,95 @@ export const SettingsTab = observer(function SettingsTab() {
               >
                 {businessName}
               </Text>
-              <Text fontFamily="body" color="textSecondary" fontSize="3">
+              <Text fontFamily="body" color="placeholder-color" fontSize="3">
                 {branchName}
               </Text>
             </YStack>
             <XStack
-              bg="incomeBadgeBg"
-              borderColor="income"
+              bg="background-hover"
+              borderColor={isSuspended ? "red" : "green-500"}
               borderWidth={1}
               px="2.5"
               py="1"
-              rounded="pill"
+              rounded={999}
+              testID="business-status-badge"
             >
               <Text
                 fontFamily="body"
-                color="income"
+                color={isSuspended ? "red" : "green-500"}
                 fontSize="1"
                 fontWeight="700"
               >
-                Active
+                {isSuspended ? "Suspended" : "Active"}
               </Text>
             </XStack>
           </XStack>
         </Card>
 
+        {isSuspended && isOwner ? (
+          <Card
+            bg="background-hover"
+            borderColor="red"
+            borderWidth={1}
+            rounded="6"
+            p="4"
+            gap="3"
+            testID="business-reactivation-card"
+          >
+            <XStack items="center" gap="2.5">
+              <SymbolView
+                name={{
+                  ios: "exclamationmark.triangle.fill",
+                  android: "warning",
+                  web: "warning",
+                }}
+                size={18}
+                tintColor={theme.red?.val}
+              />
+              <Text
+                fontFamily="heading"
+                color="red"
+                fontSize="5"
+                fontWeight="700"
+                flex={1}
+              >
+                {suspensionReasonLabel}
+              </Text>
+            </XStack>
+            <Text fontFamily="body" color="placeholder-color" fontSize="3">
+              Cloud sync and paid features are paused while this business is
+              suspended. Local SMS tracking and ledger records remain available
+              on your device.
+            </Text>
+            <Button
+              size="md"
+              bg="accent-background"
+              color="accent-color"
+              fontFamily="body"
+              fontWeight="700"
+              onPress={() => void handleRequestReactivation()}
+              testID="request-reactivation-button"
+            >
+              Request Reactivation
+            </Button>
+            {reactivationFeedback ? (
+              <Text
+                fontFamily="body"
+                color="placeholder-color"
+                fontSize="2"
+                testID="reactivation-request-feedback"
+              >
+                {reactivationFeedback}
+              </Text>
+            ) : null}
+          </Card>
+        ) : null}
+
         {/* Preferences Section */}
         <YStack gap="2.5">
           <Text
             fontFamily="body"
-            color="textSecondary"
+            color="placeholder-color"
             fontSize="1"
             fontWeight="700"
             letterSpacing={0.8}
@@ -249,8 +348,8 @@ export const SettingsTab = observer(function SettingsTab() {
               android: "palette",
               web: "palette",
             }}
-            iconTint={theme.color.val}
-            iconBg="iconBadgeBg"
+            iconTint={theme.color?.val}
+            iconBg="background-hover"
             title="Theme"
             subtitle="Tap to cycle: System, Light, Dark"
             onPress={() => {
@@ -265,13 +364,13 @@ export const SettingsTab = observer(function SettingsTab() {
                 py={6}
                 rounded={10}
                 borderWidth={1}
-                borderColor="borderColor"
+                borderColor="border-color"
                 bg="background"
               >
                 <SymbolView
                   name={getThemeModeIcon(themeMode)}
                   size={14}
-                  tintColor={theme.color.val}
+                  tintColor={theme.color?.val}
                 />
                 <Text color="color" fontSize={12} fontWeight="700">
                   {getThemeModeLabel(themeMode)}
@@ -286,15 +385,15 @@ export const SettingsTab = observer(function SettingsTab() {
               android: "calendar_today",
               web: "calendar_today",
             }}
-            iconTint={theme.color.val}
-            iconBg="iconBadgeBg"
+            iconTint={theme.color?.val}
+            iconBg="background-hover"
             title="Calendar"
             subtitle="Switch between Gregorian and Ethiopian calendars"
             onPress={() => setCalendarSheetOpen(true)}
             testID="settings-calendar-row"
             trailing={
               <XStack items="center" gap={6}>
-                <Text color="textSecondary" fontSize={13} fontWeight="600">
+                <Text color="placeholder-color" fontSize={13} fontWeight="600">
                   {getCalendarModeLabel(calendarMode)}
                 </Text>
                 <SymbolView
@@ -304,7 +403,7 @@ export const SettingsTab = observer(function SettingsTab() {
                     web: "chevron_right",
                   }}
                   size={16}
-                  tintColor={theme.textSecondary.val}
+                  tintColor={theme["placeholder-color"]?.val}
                 />
               </XStack>
             }
@@ -316,7 +415,7 @@ export const SettingsTab = observer(function SettingsTab() {
               android: "toc",
               web: "toc",
             }}
-            iconTint={theme.info.val}
+            iconTint={theme.blue?.val}
             iconBg="infoBadgeBg"
             title="Categories"
             subtitle="Manage transaction categories"
@@ -330,8 +429,8 @@ export const SettingsTab = observer(function SettingsTab() {
               android: "notifications",
               web: "notifications",
             }}
-            iconTint={theme.warning.val}
-            iconBg="warningBadgeBg"
+            iconTint={theme.orange?.val}
+            iconBg="background-hover"
             title="Notifications"
             subtitle="Daily summary and payment alerts"
             onPress={() => router.push("/notifications")}
@@ -344,7 +443,7 @@ export const SettingsTab = observer(function SettingsTab() {
               android: "grid_view",
               web: "grid_view",
             }}
-            iconTint={theme.info.val}
+            iconTint={theme.blue?.val}
             iconBg="infoBadgeBg"
             title="Tools"
             subtitle="Failed parsings and handy utilities"
