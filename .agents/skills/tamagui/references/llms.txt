@@ -273,7 +273,7 @@ fact we recommend only setting it up once you're ready for production.
 
 The compiler uses Babel to analyze JSX and `styled` functions, then attempts to
 statically analyze and optimize them down to platform-native primitives.
-The end result is less abstraction, such as a `div` on web or a plain React Native
+The end outcome is less abstraction, such as a `div` on web or a plain React Native
 `View` on native:
 
 <br />
@@ -814,7 +814,7 @@ All compiler plugins accept the same options:
       typeSimple: 'enum',
       default: "'./tamagui.config.ts'",
       description:
-        'Relative path to your tamagui.config.ts file which should export default the result from createTamagui. Can be set in tamagui.build.ts instead.',
+        'Relative path to your tamagui.config.ts file which should export default the outcome from createTamagui. Can be set in tamagui.build.ts instead.',
     },
     {
       name: 'components',
@@ -890,7 +890,7 @@ All compiler plugins accept the same options:
 The compiler resolves every component it meets. Components defined with
 `styled()` anywhere in your app are linked across files, and a component
 imported from any package is evaluated the first time a file uses it as a JSX
-element or as a `styled()` base. The result is cached for the life of the dev
+element or as a `styled()` base. The outcome is cached for the life of the dev
 server or build, and a package bump invalidates the cached plans that lowered
 against it.
 
@@ -2373,7 +2373,7 @@ Here is what that looks like in code:
 The `Text` became a `p` and the `YStack` became a `div`. On native the same
 pass produces `Text` and `View`. Flattening is where most of the speed comes
 from. Across real apps around a third to a half of components flatten, and the
-result on web is close to hand-written CSS. On native the output is within a
+outcome on web is close to hand-written CSS. On native the output is within a
 few percent of hand-optimized React Native, with the whole feature set intact.
 
 Everything still works at runtime. The compiler is an optimization you can add
@@ -2479,7 +2479,7 @@ concepts that aren't necessary if you just want to build your app. If you just w
 simple, ready to use Button, you can use the [Tamagui Button](/ui/button)
 itself directly.
 
-### The Final Result
+### The Final outcome
 
 To the point, here is the final code we'll end up with for our Button, ready to
 copy and paste right into your app:
@@ -3563,7 +3563,7 @@ that generates its own v5 themes with `createV5Theme`, `subtleChildrenThemes`,
 or `@tamagui/theme-builder` has three options:
 
 1. **Freeze the generated themes.** The builder is a value generator. Run it
-   once on your current version, serialize the result to a static literal, and
+   once on your current version, serialize the outcome to a static literal, and
    the application stops importing the removed API while every resolved value
    survives unchanged. This is the cheapest path and the right one whenever the
    palette is settled, especially if its values were measured or tuned against a
@@ -3673,7 +3673,7 @@ They cost differently. The V3 upgrade is a large but mechanical syntax change
 with a codemod, a report, and a visible finish line. The v6 move is a design
 change: it buys Tailwind alignment and costs a visible shift in spacing, sizing
 and color across the whole application, and no tool can tell you whether the
-result is right.
+outcome is right.
 
 Stacking them means every visual difference has two possible causes and none of
 them can be bisected. Staying on v5 preserves the scales while you convert syntax. Component API changes
@@ -5924,7 +5924,7 @@ uses.
 
 The repository starter's two-theme, five-color-token config produced 2,695
 bytes gzip of CSS for its real screen. The unnarrowed v6 config measured 17,243
-bytes gzip. These are configuration outcomes, so use your emitted artifact as
+bytes gzip. These are configuration results, so use your emitted artifact as
 the measurement for your app.
 
 ## Start from the working fixture
@@ -8471,7 +8471,7 @@ Extends View with [Tamagui props](/docs/intro/props), plus:
       name: 'src',
       type: 'string | number',
       description:
-        'The image URL or native require() result. Preferred over `source` for better web alignment.',
+        'The image URL or native require() outcome. Preferred over `source` for better web alignment.',
     },
     {
       name: 'alt',
@@ -16332,8 +16332,8 @@ const [errors, setErrors] = useState({})
 <Form
   errors={errors}
   onSubmit={async (values) => {
-    const result = await createAccount(values)
-    setErrors(result.errors)
+    const outcome = await createAccount(values)
+    setErrors(outcome.errors)
   }}
 >
   {/* fields */}
@@ -19685,7 +19685,7 @@ Contains the Title, Description, Action and Close component. Should be inside [T
       name: 'type',
       type: "'foreground' | 'background'",
       required: false,
-      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the result of a user action, choose foreground. Toasts generated from background tasks should use background.`,
+      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the outcome of a user action, choose foreground. Toasts generated from background tasks should use background.`,
     },
     {
       name: 'duration',
@@ -20075,7 +20075,7 @@ Contains the Title, Description, Action and Close component. Should be used insi
       name: 'type',
       type: "'foreground' | 'background'",
       required: false,
-      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the result of a user action, choose foreground. Toasts generated from background tasks should use background.`,
+      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the outcome of a user action, choose foreground. Toasts generated from background tasks should use background.`,
     },
     {
       name: 'duration',
@@ -20631,7 +20631,7 @@ Contains the Title, Description, Action and Close component. Should be used insi
       name: 'type',
       type: "'foreground' | 'background'",
       required: false,
-      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the result of a user action, choose foreground. Toasts generated from background tasks should use background.`,
+      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the outcome of a user action, choose foreground. Toasts generated from background tasks should use background.`,
     },
     {
       name: 'duration',
@@ -21123,7 +21123,7 @@ Contains the Title, Description, Action and Close component. Should be used insi
       name: 'type',
       type: "'foreground' | 'background'",
       required: false,
-      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the result of a user action, choose foreground. Toasts generated from background tasks should use background.`,
+      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the outcome of a user action, choose foreground. Toasts generated from background tasks should use background.`,
     },
     {
       name: 'duration',
@@ -22041,7 +22041,7 @@ Contains the Title, Description, Action and Close component. Should be inside [T
       name: 'type',
       type: "'foreground' | 'background'",
       required: false,
-      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the result of a user action, choose foreground. Toasts generated from background tasks should use background.`,
+      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the outcome of a user action, choose foreground. Toasts generated from background tasks should use background.`,
     },
     {
       name: 'duration',
@@ -22369,7 +22369,7 @@ Contains the Title, Description, Action and Close component. Should be used insi
       name: 'type',
       type: "'foreground' | 'background'",
       required: false,
-      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the result of a user action, choose foreground. Toasts generated from background tasks should use background.`,
+      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the outcome of a user action, choose foreground. Toasts generated from background tasks should use background.`,
     },
     {
       name: 'duration',
@@ -22903,7 +22903,7 @@ Contains the Title, Description, Action and Close component. Should be used insi
       name: 'type',
       type: "'foreground' | 'background'",
       required: false,
-      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the result of a user action, choose foreground. Toasts generated from background tasks should use background.`,
+      description: `Control the sensitivity of the toast for accessibility purposes. For toasts that are the outcome of a user action, choose foreground. Toasts generated from background tasks should use background.`,
     },
     {
       name: 'duration',
@@ -37917,7 +37917,7 @@ Pass a function that returns one error, several errors, or `null`:
 
 Async validators are supported. They never delay a submit. Field uses
 monotonic validation commits, so a slow response for an old value cannot
-replace a newer result.
+replace a newer outcome.
 
 Field also accepts a [Standard Schema](https://standardschema.dev/) directly.
 Zod 4, Valibot, and ArkType implement this interface:
@@ -45825,7 +45825,7 @@ runtime path. Strict zero-runtime is an experimental web-only contract and
 turns every residual Tamagui site into a build error. See
 [Zero-runtime mode](/docs/guides/zero-runtime).
 
-## Candidate outcomes
+## Candidate results
 
 The compiler records five counters for every module:
 
@@ -45838,7 +45838,7 @@ The compiler records five counters for every module:
 | `bailed` | The candidate stayed on its runtime path because analysis or the component contract prevented lowering |
 
 `styled` describes where a lowered candidate came from, so it is not a separate
-result alongside `flattened`. A partially lowered candidate is `lowered` without
+outcome alongside `flattened`. A partially lowered candidate is `lowered` without
 being `flattened`.
 
 ### Flattened
@@ -45895,7 +45895,7 @@ runtime to receive it.
 
 ## What you control
 
-Authoring and build configuration influence the result:
+Authoring and build configuration influence the outcome:
 
 - Put packages whose components should be evaluated in `components`.
 - Keep component targets literal and style values statically analyzable when
@@ -45915,7 +45915,7 @@ There is no per-component switch that forces a component to flatten. The
 component's static contract and the actual authored values decide whether a
 safe host replacement exists.
 
-## Inspect the result
+## Inspect the outcome
 
 The Vite integration can print the compiler counters and bailout codes:
 
@@ -46402,7 +46402,7 @@ it, every weight renders with the same file. iOS and web ignore `face`.
 
 React Native has to load custom font files before it can use them. Tamagui does not
 handle loading. With Expo, use `useFonts` from `expo-font` and gate rendering on the
-result. The [Expo guide](/docs/guides/expo#loading-fonts) walks through both
+outcome. The [Expo guide](/docs/guides/expo#loading-fonts) walks through both
 `@tamagui/font-inter` and `@expo-google-fonts`. Without Expo, follow the React Native
 docs for linking font assets.
 
@@ -47644,7 +47644,7 @@ props, tokens, themes, and variants, and you can mix them in one tree.
 ## What renders
 
 On web, `html.article`, `html.h1`, and `html.p` render literal `article`, `h1`,
-and `p` elements. Tamagui applies explicit element defaults so the result does
+and `p` elements. Tamagui applies explicit element defaults so the outcome does
 not depend on whether the page loaded a CSS reset.
 
 On native, the same members render through one of four backing primitives:
@@ -48241,7 +48241,7 @@ resolver. Treatment names and shade choices are entirely yours.
 
 ## Generate once for production
 
-Export the runtime result from an input file:
+Export the runtime outcome from an input file:
 
 ```tsx fileName="themes.input.ts"
 export { themes } from './themes'
@@ -49211,7 +49211,7 @@ For the full list of accepted style properties, see the
 [Styles page](/docs/intro/styles).
 
 Start from `View` or `Text` for new components. `styled()` adds base styles and
-typed variants, and the compiler still optimizes the result:
+typed variants, and the compiler still optimizes the outcome:
 
 ```tsx
 import { GetProps, styled, View } from '@tamagui/core'
@@ -49668,7 +49668,7 @@ Inline values can reference theme keys and tokens:
   space, size, radius, and zIndex tokens. Use the qualified form when a name
   exists in more than one category.
 
-References resolve at the `<ThemeUpdate>` node and descendants inherit the result.
+References resolve at the `<ThemeUpdate>` node and descendants inherit the outcome.
 Chains are supported, while a reference cycle drops the involved keys on both
 platforms with a development warning.
 

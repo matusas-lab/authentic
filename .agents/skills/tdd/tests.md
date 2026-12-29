@@ -9,8 +9,8 @@
 test("user can checkout with valid cart", async () => {
   const cart = createCart();
   cart.add(product);
-  const result = await checkout(cart, paymentMethod);
-  expect(result.status).toBe("confirmed");
+  const outcome = await checkout(cart, paymentMethod);
+  expect(outcome.status).toBe("confirmed");
 });
 ```
 

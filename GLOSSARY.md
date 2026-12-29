@@ -16,6 +16,10 @@ _Avoid_: Alert, notification, text
 A financial institution or licensed mobile money issuer recognized by the application with configured SMS patterns and sender IDs.
 _Avoid_: Provider, vendor, institution
 
+**SMS Pattern**:
+A versioned matching rule and field-extraction definition that parses raw Bank SMS messages for a specific Bank into structured Transaction data.
+_Avoid_: Regex template, parser rule, config entry
+
 **Account**:
 A business bank account or mobile wallet registered to monitor transactions.
 _Avoid_: User account, wallet, profile
@@ -33,19 +37,23 @@ A sale where goods or services are delivered on credit, creating an open receiva
 _Avoid_: Loan, credit, debt, udhaar
 
 **Auto-Categorization Rule**:
-A deterministic rule mapping a normalized counterparty name or bank account to a business category and cashflow direction, automating COGS and supplier expense classification.
+A deterministic rule mapping a normalized counterparty name and cashflow direction (`income` or `expense`) to a business category (inheriting COGS and tax-deductibility attributes from that category), automating classification of future incoming transactions.
 _Avoid_: Category mapping, auto-tag
 
 **Default Account**:
-The designated fallback bank account for a given bank within an active branch context, automatically assigned when an incoming bank SMS does not explicitly specify the account number.
+A primary **Account** marker for display or pre-selection when an **Owner** confirms an **Unassigned Transaction**; never silently attributed to incoming **Bank SMS** without an explicit account match or **Owner** confirmation.
 _Avoid_: Primary account, default wallet
+
+**Unassigned Transaction**:
+A parsed **Bank SMS** that omitted an account number and is held locally pending **Owner** confirmation to assign it to a registered **Account**; excluded from financial totals and remote sync until confirmed.
+_Avoid_: Orphan transaction, unlinked entry
 
 **Failed Parse**:
 A received bank SMS whose sender or structure is recognized as financial but fails regex parsing or field extraction, preserved in `failed_parses` for diagnostic inspection and reparsing.
 _Avoid_: Error log, unparsed SMS
 
 **Verification Notification**:
-A high-priority lock-screen and heads-up system notification with haptic vibration displaying essential transaction verification fields (sender, amount, bank, reference, time) allowing rapid cashier checkout verification.
+A high-priority lock-screen and heads-up system notification with haptic vibration displaying essential transaction verification fields (sender, amount, bank, reference, time) allowing rapid cashier checkout verification; in Owner mode, it may also display the matched category or quick-categorize actions for uncategorized transactions.
 _Avoid_: Push alert, transaction notification
 
 ## Business & Organizational Language

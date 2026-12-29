@@ -3,7 +3,9 @@ Authentic is an Expo SDK 57 / React Native mobile app porting the Totals Flutter
 ## Navigation Pointers (Read Before Acting)
 
 - **Architecture, folder map & ADRs (`0001`–`0005`):** Read [docs/ARCHITECTURE.md](file:///d:/_Web_Dev/side-projects/authentic/docs/ARCHITECTURE.md) and [GLOSSARY.md](file:///d:/_Web_Dev/side-projects/authentic/GLOSSARY.md).
+- **Milestone tickets (`M3-*`, `M4-*`, etc.):** Fetch specs from GitHub Issues via `gh issue view <number> --json title,body` and also check [IMPLEMENTATION_PLAN.md](file:///d:/_Web_Dev/side-projects/authentic/IMPLEMENTATION_PLAN.md) by milestone/track prefix (e.g., `M4T9`) when an issue body is a stub.
 - **Coding, Totals parity, Legend-State v2, model & form standards:** Read [CODING_STANDARDS.md](file:///d:/_Web_Dev/side-projects/authentic/CODING_STANDARDS.md).
+- **Supabase migrations & types:** Create every SQL migration in `src/lib/supabase/migrations/<timestamp>_<name>.sql` alongside remote application, and update [database.types.ts](file:///d:/_Web_Dev/side-projects/authentic/src/lib/supabase/database.types.ts).
 - **Porting any Totals Dart file or implementing UI/feature tickets:** Inspect the **full** matching screen, bottom-sheet/widget (`build()` methods), and service/repository files under `D:\_Web_Dev\side-projects\rn-demo\totals-playstore-version-latest\app\lib\` (not just top-of-file imports) alongside matching screenshots in `docs/design-reference/screenshots/`, and translate transitive dependencies bottom-up.
 - **Touching Expo / React Native APIs:** Check `expo` in [package.json](file:///d:/_Web_Dev/side-projects/authentic/package.json), then fetch `https://docs.expo.dev/versions/v<major>.0.0/` or `https://docs.expo.dev/llms.txt` instead of relying on memory.
 - **Implementing or changing SMS listeners (`expo-sms-listener`):** Read [docs/expo-sms-listener.md](file:///d:/_Web_Dev/side-projects/authentic/docs/expo-sms-listener.md) (or `node_modules/expo-sms-listener/src/`) first.
@@ -21,11 +23,11 @@ Authentic is an Expo SDK 57 / React Native mobile app porting the Totals Flutter
 ## Bash Shell, Tool Economy & Verification
 
 - **Always use and give bash commands:** The user's coding setup is Git Bash. Always write user-facing commands in bash syntax (never PowerShell). When `run_command` starts in Windows PowerShell, wrap commands with `& "C:\Program Files\Git\bin\bash.exe" -c "..."` (bare `bash` resolves to an unconfigured WSL shim).
-- `rg` is not installed; use `git grep -n` or `grep -rn --exclude-dir=node_modules`.
+- `rg` is not installed; use `git grep -n --untracked` (prefer `-e <pat1> -e <pat2>` over `|` inside `bash.exe -c`) or `grep -rn --exclude-dir=node_modules`.
 - Read large files ([sms_service.ts](file:///d:/_Web_Dev/side-projects/authentic/src/services/sms_service.ts), [database.types.ts](file:///d:/_Web_Dev/side-projects/authentic/src/lib/supabase/database.types.ts), [sms_patterns.json](file:///d:/_Web_Dev/side-projects/authentic/assets/sms_patterns.json)) with `StartLine`/`EndLine` slices after locating symbols.
-- Check scripts in [package.json](file:///d:/_Web_Dev/side-projects/authentic/package.json) and run `npm run check` (`lint`, `typecheck`, `check:guards`, `test`) before declaring a task done.
+- Check scripts in [package.json](file:///d:/_Web_Dev/side-projects/authentic/package.json); run targeted Jest suites during iteration and a single `npm run check` (`lint`, `typecheck`, `check:guards`, `test`) before declaring a task done.
 - For multi-ticket feature work, enforce Totals parity at each ticket boundary: translate missing `src/utils/` & `src/providers/` selectors bottom-up first, verify with parity + cross-screen tests, and run `/code-review` against [CODING_STANDARDS.md](file:///d:/_Web_Dev/side-projects/authentic/CODING_STANDARDS.md) and the ticket's acceptance criteria.
 
 ## Git Safety
 
-- Leave all changes in the working tree for user review and summarize modified files after checks pass. Run `git commit`, `git push`, `git rebase`, or `git reset` only when explicitly instructed in the active turn.
+- Leave all changes in the working tree for user review and summarize modified files after checks pass. Run `git commit`, `git push`, `git rebase`, or `git reset` only when explicitly instructed in the active turn (consider committing or stashing completed ticket boundaries when workflow permits so `git diff` stays scoped to one ticket).

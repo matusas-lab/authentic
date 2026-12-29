@@ -1,4 +1,4 @@
-Legend-State is the result of years of iteration and dozens of experiments and rewrites to build the fastest possible state system. The primary reason it's so fast is that it optimizes for the fewest number of renders - components are only re-rendered when the state they truly care about is changed.
+Legend-State is the outcome of years of iteration and dozens of experiments and rewrites to build the fastest possible state system. The primary reason it's so fast is that it optimizes for the fewest number of renders - components are only re-rendered when the state they truly care about is changed.
 
 It may seem silly to quibble over milliseconds, but state is a hot path of most applications, so it's important that it be as fast as possible to keep your whole application snappy. In our case, some Legend users have hundreds of thousands of items flowing through state, so it became the core bottleneck and is very important to optimize.
 
@@ -7,8 +7,8 @@ We'll show results of the popular [krausest](https://github.com/krausest/js-fram
 ## Benchmark
 
 <img
-  src="https://legendapp.com/img/dev/state/times.png"
-  style={{ borderRadius: "1rem" }}
+src="https://legendapp.com/img/dev/state/times.png"
+style={{ borderRadius: "1rem" }}
 />
 
 Legend-State's **optimized** mode (on the left) optimizes for rendering each row when it changes, but not the entire list, which is reflected in the fast **partial update** and **select row** benchmarks. That typically incurs an extra upfront cost to set up the listeners in each row, but Legend-State is so optimized that even so it's actually still among the fastest in the **create many rows** benchmark.
@@ -20,8 +20,8 @@ You can opt into the fast array rendering with the `optimized` prop on the [For]
 ### Startup metrics
 
 <img
-  src="https://legendapp.com/img/dev/state/startup.png"
-  style={{ borderRadius: "1rem" }}
+src="https://legendapp.com/img/dev/state/startup.png"
+style={{ borderRadius: "1rem" }}
 />
 
 In these benchmarks you can see that Legend-State has the fastest TTI (time to interactive) because Legend-State doesn't do much processing up front. Creating observables and adding thousands of listeners does very little work. Because observables don't have to modify the underlying data at all, creating an observable just creates a tiny amount of metadata.
@@ -29,8 +29,8 @@ In these benchmarks you can see that Legend-State has the fastest TTI (time to i
 ### Memory
 
 <img
-  src="https://legendapp.com/img/dev/state/memory.png"
-  style={{ borderRadius: "1rem" }}
+src="https://legendapp.com/img/dev/state/memory.png"
+style={{ borderRadius: "1rem" }}
 />
 
 The memory usage is lower than the others because Legend-State does not modify the underlying data or keep a lot of extra metadata, and it does not create many objects or closures.
@@ -57,7 +57,7 @@ Extensive care is taken to ensure that components are rendered only when their s
 
 Legend-State has [built-in helpers](../../usage/reactivity) to easily extract children so that their changes do not affect the parent. This keeps large parent components from rendering often just because their children change.
 
-{/* TODO: Add MemoExample interactive component */}
+{/_ TODO: Add MemoExample interactive component _/}
 
 ### Shallow listeners
 

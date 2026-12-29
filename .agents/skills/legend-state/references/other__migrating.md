@@ -19,7 +19,7 @@ So if you had logic to check whether a Promise errored by checking the `error` p
 
 The direct rendering enabled by `enableLegendStateReact` and `enableReactDirectRender` was fragile, hard to find in files, and the React team advised against it. So instead we are using the `Memo` component. See [Render an observable directly](../../react/fine-grained-reactivity#render-an-observableselector-directly) for more details.
 
-To migrate you can remove usage of `enableLegendStateReact()` or `enableReactDirectRender()` as well as any usage of direct rendering, and replace it with `Memo`. When you remove those imports it will stop overriding the types so rendering observables directly will result in TypeScript errors.
+To migrate you can remove usage of `enableLegendStateReact()` or `enableReactDirectRender()` as well as any usage of direct rendering, and replace it with `Memo`. When you remove those imports it will stop overriding the types so rendering observables directly will outcome in TypeScript errors.
 
 If you were using `enableLegendStateReact` to render direct observables heavily, [enableReactDirectRender](../../usage/configuring#enablereactdirectrender-deprecated) is still usable to ease migration, though it will throw TypeScript errors to help you migrate away. It will be fully removed in version 3.0.
 
@@ -185,7 +185,7 @@ batch(
   },
   () => {
     console.log("done");
-  }
+  },
 );
 ```
 
@@ -210,7 +210,7 @@ obs.onChange(
   ({ value, getPrevious, changes }) => {
     // ...
   },
-  { trackingType: true }
+  { trackingType: true },
 );
 ```
 

@@ -45,9 +45,9 @@ Pick the smallest view that makes the key point clear.
 ```text
 on(save)
   if content is unchanged
-    return cached result
+    return cached outcome
   write new content
-  return fresh result
+  return fresh outcome
 ```
 
 - Show runtime control flow as a call tree:
@@ -87,7 +87,7 @@ sequenceDiagram
     participant Daemon
     User->>UI: choose command
     UI->>Daemon: send expanded prompt
-    Daemon-->>UI: stream result
+    Daemon-->>UI: stream outcome
 ```
 
 - Use `diff` when the point is what changes and the surrounding shape already exists. Match the diff shape to the topic.
@@ -135,7 +135,7 @@ For a state or control-flow change:
  on(save)
 -  write content
 +  if content is unchanged
-+    return cached result
++    return cached outcome
 +  write new content
 +  invalidate cache
 ```

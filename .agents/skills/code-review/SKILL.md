@@ -22,6 +22,8 @@ Capture the diff command once: `git diff <fixed-point>...HEAD` (three-dot, so th
 
 Before going further, confirm the fixed point resolves (`git rev-parse <fixed-point>`) and the diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents.
 
+- **Uncommitted / multi-ticket working tree:** When reviewing a ticket's uncommitted changes on a dirty tree, scope to the ticket's explicit file list (`git diff -- <files>` plus any untracked files belonging to the ticket) so unrelated WIP is excluded. If any scoped file already contains pre-existing uncommitted WIP, pass only the session's hunk ranges (or record a baseline diff before starting) so the Spec sub-agent does not flag pre-existing WIP as scope creep.
+
 ### 2. Identify the spec source
 
 Look for the originating spec, in this order:
@@ -61,7 +63,7 @@ Issue both sub-agent calls together, in the foreground, and aggregate the report
 
 **Standards sub-agent prompt** should include:
 
-- The full diff command and commit list.
+- The pre-captured `git diff` output (or exact changed file paths when reviewing uncommitted/untracked files) and commit list, so read-only sub-agents do not block on `git diff` command permissions.
 - The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
 - The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
 

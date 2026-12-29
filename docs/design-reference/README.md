@@ -6,25 +6,26 @@ This directory stores reference screenshots of the Totals app UI and maps their 
 
 ## Visual Design Tokens
 
-| Role | Approximate Value | Notes |
-| --- | --- | --- |
-| App Background | `#111315` | Deep charcoal canvas |
-| Card / Surface | `#191C20` | Elevated cards, list items, inputs |
-| Sheet / Modal Surface | `#1B1E22` | Bottom sheets & action menus |
-| Border / Hairline | `#2A2E35` | `1px` subtle card/input borders |
-| Primary Text | `#F1F3F5` | Headings, balances, active tab |
-| Secondary Text | `#8E95A0` | Subtitles, metadata, inactive tabs |
-| Muted / Disabled | `#5A616B` | Disabled buttons/menu items |
+| Role                     | Approximate Value          | Notes                                                                           |
+| ------------------------ | -------------------------- | ------------------------------------------------------------------------------- |
+| App Background           | `#111315`                  | Deep charcoal canvas                                                            |
+| Card / Surface           | `#191C20`                  | Elevated cards, list items, inputs                                              |
+| Sheet / Modal Surface    | `#1B1E22`                  | Bottom sheets & action menus                                                    |
+| Border / Hairline        | `#2A2E35`                  | `1px` subtle card/input borders                                                 |
+| Primary Text             | `#F1F3F5`                  | Headings, balances, active tab                                                  |
+| Secondary Text           | `#8E95A0`                  | Subtitles, metadata, inactive tabs                                              |
+| Muted / Disabled         | `#5A616B`                  | Disabled buttons/menu items                                                     |
 | Primary CTA (Light Pill) | `#E5E7EB` (text `#111315`) | Primary action buttons (`Import Backup`, `Add Account`, `Reparse 2 selections`) |
-| Income / Credit Accent | `#22C55E` / `#2ECC71` | `+ETB` amounts, income icon |
-| Expense / Debit Accent | `#EF4444` / `#E74C3C` | `-ETB` amounts, expense icon, `Remove Account` |
-| Active Toggle / Check | `#E5E7EB` / `#D1D5DB` | Switch thumb & checked checkbox |
+| Income / Credit Accent   | `#22C55E` / `#2ECC71`      | `+ETB` amounts, income icon                                                     |
+| Expense / Debit Accent   | `#EF4444` / `#E74C3C`      | `-ETB` amounts, expense icon, `Remove Account`                                  |
+| Active Toggle / Check    | `#E5E7EB` / `#D1D5DB`      | Switch thumb & checked checkbox                                                 |
 
 ---
 
 ## Screenshot Catalog & Tamagui Component Mapping
 
 ### 1. Home Tab — Empty / Onboarding State
+
 - **File:** [01-home-empty-state.jpg](./screenshots/01-home-empty-state.jpg)
 - **Layout:**
   - `GET STARTED` card: uppercase tracked label, bold headline (`No bank accounts added yet.`), muted body copy, inline CTA link (`Open Accounts ->`).
@@ -36,6 +37,7 @@ This directory stores reference screenshots of the Totals app UI and maps their 
 - **Tamagui:** `YStack`, `XStack`, `Card`, `Text`/`Paragraph`, `Button`, `ScrollView`.
 
 ### 2. Money > Accounts — Bank Grid (Initial & After Adding Account)
+
 - **Files:**
   - [02-money-accounts-grid-initial.jpg](./screenshots/02-money-accounts-grid-initial.jpg)
   - [06-money-accounts-grid-after-add.jpg](./screenshots/06-money-accounts-grid-after-add.jpg)
@@ -47,6 +49,7 @@ This directory stores reference screenshots of the Totals app UI and maps their 
     - Unconfigured bank cards (`Berhan`, `BOA`, `CBE Birr`, `Dashen`) show detected SMS count (`70 messages`) and `+ Tap to add` pill `Button`.
 
 ### 3. Add Account Bottom Sheet (Empty, Autofill, Filled)
+
 - **Files:**
   - [03-add-account-sheet-empty.jpg](./screenshots/03-add-account-sheet-empty.jpg)
   - [04-add-account-sheet-autofill.jpg](./screenshots/04-add-account-sheet-autofill.jpg)
@@ -59,6 +62,7 @@ This directory stores reference screenshots of the Totals app UI and maps their 
   - Footer `XStack`: `Cancel` (outlined dark `Button`) + `Add Account` (light `Button`, disabled muted state when empty).
 
 ### 4. Bank Detail View & Reparse Progress
+
 - **Files:**
   - [10-money-cbe-detail-top.jpg](./screenshots/10-money-cbe-detail-top.jpg)
   - [12-money-cbe-detail-scrolled.jpg](./screenshots/12-money-cbe-detail-scrolled.jpg)
@@ -71,6 +75,7 @@ This directory stores reference screenshots of the Totals app UI and maps their 
   - Floating dark toast banner above bottom tabs during background reparse.
 
 ### 5. Reparse Accounts Modal / Sheet
+
 - **Files:**
   - [07-reparse-accounts-sheet-top.jpg](./screenshots/07-reparse-accounts-sheet-top.jpg)
   - [08-reparse-accounts-sheet-bottom.jpg](./screenshots/08-reparse-accounts-sheet-bottom.jpg)
@@ -82,12 +87,14 @@ This directory stores reference screenshots of the Totals app UI and maps their 
   - Sticky footer `XStack`: `Cancel` + `Reparse 2 selections`.
 
 ### 6. Account Actions Bottom Sheet
+
 - **File:** [11-account-actions-bottom-sheet.jpg](./screenshots/11-account-actions-bottom-sheet.jpg)
 - **Layout:**
   - `Sheet` with drag handle, account number + holder subtitle.
   - Vertical `YStack` of icon + label list rows (`View transactions`, `Reparse transactions`, `Exclude from total balance`, `Mark account as dormant`, `Default account` disabled, `Generate bank statement`), `Separator`, and destructive red `Remove Account` row.
 
 ### 7. Account Transactions List
+
 - **File:** [13-account-transactions-list.jpg](./screenshots/13-account-transactions-list.jpg)
 - **Layout:**
   - Stack header: back arrow `Button` + `Matusala • 1000181714623`.
@@ -99,16 +106,18 @@ This directory stores reference screenshots of the Totals app UI and maps their 
 ---
 
 ### 8. Reparse Details Screen
+
 - **Files:**
   - [14-reparse-details-top.jpg](./screenshots/14-reparse-details-top.jpg)
   - [15-reparse-details-bottom.jpg](./screenshots/15-reparse-details-bottom.jpg)
 - **Layout:**
   - Stack header: back arrow `Button` + `Reparse details`.
-  - Summary `Card`: result message (`Reparsed all 2 selections...`), `Account` & `Completed` metadata lines.
+  - Summary `Card`: outcome message (`Reparsed all 2 selections...`), `Account` & `Completed` metadata lines.
   - `Imported (15)` list of `Card`s: header row (`Transaction` / counterparty + amount), pill metadata chips (`DEBIT` / `CREDIT`, timestamp, `Balance ...`, `Owner ****4623` / `Acct 557`), and monospace-style `Reference` + `SMS source` lines.
   - `Removed duplicates (0)` empty state `Card`.
 
 ### 9. Home Tab — Populated Dashboard
+
 - **Files:**
   - [16-home-populated-toast.jpg](./screenshots/16-home-populated-toast.jpg)
   - [17-home-populated-income-vs-expense.jpg](./screenshots/17-home-populated-income-vs-expense.jpg)
@@ -118,6 +127,7 @@ This directory stores reference screenshots of the Totals app UI and maps their 
   - `Expense` / `Income` quick action row, `Today (0)` section, `Income vs Expense` chart `Card` with `7D` / `30D` segmented toggle, and optional bottom toast with `Show` action.
 
 ### 10. Money > Activity — Financial Health, Transactions & Pagination
+
 - **Files:**
   - [18-money-activity-transactions-top.jpg](./screenshots/18-money-activity-transactions-top.jpg)
   - [19-money-activity-transactions-pagination.jpg](./screenshots/19-money-activity-transactions-pagination.jpg)
@@ -127,6 +137,7 @@ This directory stores reference screenshots of the Totals app UI and maps their 
   - Search input + filter `Button`, summary metrics bar, date-grouped transaction `Card`s (with `Categorize` outline pill or `Self` muted badge for self-transfers), and bottom pagination bar (`< 1 2 3 4 >`).
 
 ### 11. Filter Transactions Bottom Sheet
+
 - **File:** [20-filter-transactions-sheet.jpg](./screenshots/20-filter-transactions-sheet.jpg)
 - **Layout:**
   - `Sheet` with drag handle, `Filter Transactions` + close `Button`.
@@ -135,6 +146,7 @@ This directory stores reference screenshots of the Totals app UI and maps their 
   - Footer `XStack`: `Clear All` + `Apply Filters`.
 
 ### 12. Transaction Details Bottom Sheet
+
 - **File:** [21-transaction-details-sheet.jpg](./screenshots/21-transaction-details-sheet.jpg)
 - **Layout:**
   - `Sheet` with drag handle, `Transaction Details` + close `Button`.
@@ -143,6 +155,7 @@ This directory stores reference screenshots of the Totals app UI and maps their 
   - Full-width `Split with group` light `Button` + `Delete transaction` red outlined `Button`.
 
 ### 13. You (Settings), Profiles & Calendar Picker
+
 - **Files:**
   - [22-you-settings-top.jpg](./screenshots/22-you-settings-top.jpg)
   - [23-you-settings-scrolled.jpg](./screenshots/23-you-settings-scrolled.jpg)
@@ -156,12 +169,14 @@ This directory stores reference screenshots of the Totals app UI and maps their 
 ---
 
 ### 14. You (Settings) — Data & Support Sections
+
 - **File:** [26-you-settings-data-support.jpg](./screenshots/26-you-settings-data-support.jpg)
 - **Layout:**
   - `DATA` section: `Fetch SMS Patterns`, `Export Data`, `Import Data`, `Clear Data` (red trash badge) `Card` rows.
   - `SUPPORT` section: `Check for Updates`, `Discover Totals`, `About`, `Privacy Policy` `Card` rows.
 
 ### 15. Notifications Settings Screen
+
 - **Files:**
   - [27-notifications-settings-top.jpg](./screenshots/27-notifications-settings-top.jpg)
   - [28-notifications-settings-mid.jpg](./screenshots/28-notifications-settings-mid.jpg)
@@ -174,6 +189,7 @@ This directory stores reference screenshots of the Totals app UI and maps their 
   - `WIDGET` & `PERMISSIONS`: `Widget refresh time`, `Request permission`, `Battery optimization`.
 
 ### 16. Tools & Failed Parsings
+
 - **Files:**
   - [30-tools-sheet-or-screen.jpg](./screenshots/30-tools-sheet-or-screen.jpg)
   - [31-failed-parsings-empty.jpg](./screenshots/31-failed-parsings-empty.jpg)

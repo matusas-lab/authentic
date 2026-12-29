@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reference: Totals vs. Authentic Auto-Categorization Parity Matrix</title>
+  <style>
+    :root {
+      --bg: #fffff8;
+      --ink: #111111;
+      --muted: #555555;
+      --border: #dcdcd2;
+      --accent: #1d4ed8;
+      --card: #f7f7ef;
+      --ok: #166534;
+      --warn: #92400e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2.5rem 1.5rem 4rem;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Palatino Linotype", Palatino, Georgia, serif;
+      line-height: 1.6;
+    }
+    main { max-width: 960px; margin: 0 auto; }
+    h1, h2 { font-weight: 600; letter-spacing: -0.01em; }
+    h1 { font-size: 2rem; margin-bottom: 0.25rem; }
+    .subtitle { color: var(--muted); font-size: 1.05rem; margin-bottom: 2rem; }
+    nav { margin-bottom: 1.5rem; font-size: 0.95rem; }
+    nav a { color: var(--accent); text-decoration: none; margin-right: 1.25rem; }
+    nav a:hover { text-decoration: underline; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1.25rem 0 2rem;
+      font-size: 0.95rem;
+    }
+    th, td {
+      text-align: left;
+      vertical-align: top;
+      padding: 0.75rem 0.85rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      background: var(--card);
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84em;
+      background: #efefe6;
+      padding: 0.1rem 0.35rem;
+      border-radius: 3px;
+    }
+    .tag {
+      display: inline-block;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.15rem 0.45rem;
+      border-radius: 999px;
+      background: var(--card);
+      border: 1px solid var(--border);
+    }
+    .tag.ok { color: var(--ok); }
+    .tag.warn { color: var(--warn); }
+    @media print {
+      body { padding: 0.5rem; }
+      nav { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <nav>
+      <a href="../lessons/0001-totals-vs-authentic-autocategorization.html">← Lesson 0001</a>
+    </nav>
+    <h1>Auto-Categorization Parity Matrix</h1>
+    <p class="subtitle">Quick reference comparing Totals (Flutter / SQLite) and Authentic (Expo / MMKV v4 + Supabase).</p>
+
+    <h2>1. Core Rules &amp; Normalization</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Capability</th>
+          <th>Totals (Flutter / SQLite)</th>
+          <th>Authentic (TypeScript / MMKV + Supabase)</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Rule key &amp; uniqueness</td>
+          <td><code>UNIQUE(normalizedCounterparty, flow, categoryId)</code> in <code>database_helper.dart</code></td>
+          <td><code>auto_category_rules_pkey (id)</code> UUID; client filters by <code>(business_id, normalized_counterparty, flow)</code></td>
+          <td><span class="tag ok">Aligned</span></td>
+        </tr>
+        <tr>
+          <td>Counterparty normalization</td>
+          <td><code>trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase()</code></td>
+          <td><code>normalizeCounterparty()</code> in <code>src/models/auto_category_rule.ts</code></td>
+          <td><span class="tag ok">1:1 Parity</span></td>
+        </tr>
+        <tr>
+          <td>Flow &amp; primary counterparty</td>
+          <td><code>CREDIT</code> → <code>income</code> (<code>creditor ?? receiver</code>); else <code>expense</code> (<code>receiver ?? creditor</code>)</td>
+          <td><code>flowForTransactionType()</code> + <code>resolveAutoCategorySelection()</code> in <code>src/services/sms_service.ts</code></td>
+          <td><span class="tag ok">1:1 Parity</span></td>
+        </tr>
+        <tr>
+          <td>Global toggle</td>
+          <td><code>NotificationSettingsService.isAutoCategorizationEnabled()</code></td>
+          <td><code>autoCategoryRuleProvider$.enabled</code>; re-enabled when saving a rule in <code>CategorizeTransactionSheet</code></td>
+          <td><span class="tag ok">1:1 Parity</span></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>2. Multi-Category, Sharing, Notifications &amp; UI</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Feature</th>
+          <th>Totals</th>
+          <th>Authentic</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Multi-category <code>replaceRules</code></td>
+          <td>Atomic SQLite <code>DELETE</code> + <code>INSERT</code> per <code>(normalizedCounterparty, flow)</code> with one <code>isPrimary = 1</code></td>
+          <td>Read path supports multiple rules (<code>category_id</code> + <code>category_ids</code>); UI saves one primary rule</td>
+          <td><span class="tag warn">UI Single-Rule</span></td>
+        </tr>
+        <tr>
+          <td>Cross-device rule sharing</td>
+          <td><code>auto_categorization_rules_scan_page.dart</code> QR scanner (<code>MobileScanner</code>) + share payload</td>
+          <td>Offline-first <code>createSupabaseRemotePlugin</code> syncs <code>auto_category_rules</code> across Business devices</td>
+          <td><span class="tag ok">Superseded by Sync</span></td>
+        </tr>
+        <tr>
+          <td>Notification quick-categorize</td>
+          <td>Body category label + up to 3 background actions for all users</td>
+          <td>Role-gated via <code>quickCategorizeAllowedRoles</code> (<code>["owner"]</code> default) in <code>notification_service.ts</code></td>
+          <td><span class="tag ok">Business-Adapted</span></td>
+        </tr>
+        <tr>
+          <td>Prompt dismissals</td>
+          <td><code>auto_category_prompt_dismissals</code> table suppresses repeat prompts</td>
+          <td><code>"Auto-categorize future transactions"</code> defaults unchecked for new counterparties in <code>CategorizeTransactionSheet</code></td>
+          <td><span class="tag ok">Simplified UX</span></td>
+        </tr>
+        <tr>
+          <td>Legacy receiver fallback</td>
+          <td><code>ReceiverCategoryService</code> (<code>receiver_category_mappings</code>)</td>
+          <td>Excluded per ADR 0002</td>
+          <td><span class="tag ok">Excluded</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>

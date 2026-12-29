@@ -1,0 +1,7 @@
+# 0001: Totals vs. Authentic Auto-Categorization Parity
+
+## Key Takeaways
+1. **Multi-category `replaceRules` vs. Single-primary upsert**: Totals supports mapping one `(normalizedCounterparty, flow)` to multiple `categoryId`s (with one `isPrimary = 1`) via atomic `replaceRules(...)` (`DELETE` + `INSERT` inside a transaction). Authentic's `sms_service.ts` already supports reading multiple matching rules (`findMatchingAutoCategoryRules` → `category_id` + `category_ids`), while `CategorizeTransactionSheet` currently saves a single primary rule per `(normalized_counterparty, flow)`.
+2. **QR Rule Sharing (`auto_categorization_rules_scan_page.dart`) vs. Cloud Sync**: Totals uses QR payloads (`MobileScanner` + `AutoCategorizationRulesSharePayload`) to transfer rules between phones offline. Authentic intentionally replaces this with `auto_category_rules` synced via `createSupabaseRemotePlugin` across Business devices.
+3. **Role-Gated Notifications**: Totals shows category labels and quick-categorize actions to all users; Authentic gates them by `quickCategorizeAllowedRoles` (`["owner"]` by default) to protect Cashier checkout notifications.
+4. **Prompt Dismissals & Exclusions**: Totals tracks `auto_category_prompt_dismissals` and excludes loan/debt/reimbursement categories from rules; Authentic defaults the in-sheet checkbox to unchecked for new counterparties instead of a separate dismissal table.

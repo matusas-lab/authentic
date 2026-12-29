@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lesson 0001: Totals vs. Authentic Auto-Categorization</title>
+  <style>
+    :root {
+      --bg: #fffff8;
+      --ink: #111111;
+      --muted: #555555;
+      --border: #dcdcd2;
+      --accent: #1d4ed8;
+      --card: #f7f7ef;
+      --ok-bg: #ecfdf5;
+      --ok-ink: #166534;
+      --bad-bg: #fef2f2;
+      --bad-ink: #991b1b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2.5rem 1.5rem 4rem;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Palatino Linotype", Palatino, Georgia, serif;
+      line-height: 1.65;
+    }
+    main { max-width: 760px; margin: 0 auto; }
+    h1, h2, h3 { font-weight: 600; letter-spacing: -0.01em; }
+    h1 { font-size: 2rem; margin-bottom: 0.25rem; }
+    .subtitle { color: var(--muted); font-size: 1.05rem; margin-bottom: 1.75rem; }
+    nav { margin-bottom: 1.5rem; font-size: 0.95rem; }
+    nav a { color: var(--accent); text-decoration: none; margin-right: 1.25rem; }
+    nav a:hover { text-decoration: underline; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85em;
+      background: #efefe6;
+      padding: 0.1rem 0.35rem;
+      border-radius: 3px;
+    }
+    .callout {
+      background: var(--card);
+      border-left: 3px solid var(--accent);
+      padding: 0.9rem 1.1rem;
+      margin: 1.25rem 0;
+    }
+    .quiz {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1.25rem;
+      margin: 2rem 0;
+    }
+    .question { margin-bottom: 1.25rem; }
+    .question p { font-weight: 600; margin-bottom: 0.5rem; }
+    .options { display: grid; gap: 0.45rem; }
+    button.opt {
+      text-align: left;
+      padding: 0.55rem 0.8rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-family: inherit;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    button.opt:hover { border-color: var(--accent); }
+    button.opt.correct { background: var(--ok-bg); color: var(--ok-ink); border-color: var(--ok-ink); }
+    button.opt.wrong { background: var(--bad-bg); color: var(--bad-ink); border-color: var(--bad-ink); }
+    .feedback { font-size: 0.9rem; margin-top: 0.4rem; color: var(--muted); min-height: 1.2em; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav>
+      <a href="../reference/autocategorization-parity-matrix.html">Reference: Parity Matrix →</a>
+    </nav>
+
+    <h1>Totals vs. Authentic Auto-Categorization</h1>
+    <p class="subtitle">Lesson 0001 · Understanding <code>replaceRules</code>, QR rule scanning, and business-adapted parity.</p>
+
+    <div class="callout">
+      <strong>Primary Source:</strong> Read
+      <code>D:\_Web_Dev\side-projects\rn-demo\totals-playstore-version-latest\app\lib\services\auto_categorization_service.dart</code>
+      alongside <code>src/services/sms_service.ts</code> in Authentic.
+    </div>
+
+    <h2>1. How Totals Models Multi-Category Rules (<code>replaceRules</code>)</h2>
+    <p>
+      In Totals, a single <code>(normalizedCounterparty, flow)</code> pair can map to <em>multiple</em> categories—for
+      example, a supplier who sells both inventory and packaging—with one category marked <code>isPrimary = 1</code>.
+      When the user edits remembered categories, <code>AutoCategorizationService.replaceRules(...)</code> runs an atomic
+      SQLite transaction that deletes all existing rows for <code>(normalizedCounterparty, flow)</code> and inserts one
+      row per selected <code>categoryId</code>.
+    </p>
+    <p>
+      <strong>In Authentic:</strong> The read path (<code>findMatchingAutoCategoryRules</code> in
+      <code>src/repositories/auto_category_rule_repository.ts</code> and <code>resolveAutoCategorySelection</code> in
+      <code>src/services/sms_service.ts</code>) already supports multiple rules per counterparty, populating both
+      <code>category_id</code> (primary) and <code>category_ids</code>. Today, <code>CategorizeTransactionSheet</code>
+      creates or updates a single primary rule per counterparty/flow to keep the mobile UI fast for Owners.
+    </p>
+
+    <h2>2. Why Authentic Replaced <code>auto_categorization_rules_scan_page.dart</code></h2>
+    <p>
+      Totals is local-only (SQLite with no cloud backend), so moving rules to another phone required encoding rules into
+      a QR code (<code>AutoCategorizationRulesSharePayload</code>) and scanning it with <code>MobileScanner</code> in
+      <code>auto_categorization_rules_scan_page.dart</code>.
+    </p>
+    <p>
+      <strong>In Authentic:</strong> <code>autoCategoryRuleProvider$</code> is wired to
+      <code>createSupabaseRemotePlugin</code> alongside <code>ObservablePersistMMKVv4</code>. Rules created offline queue
+      in MMKV and sync automatically to <code>public.auto_category_rules</code>, making QR rule transfer unnecessary.
+    </p>
+
+    <h2>3. Business Role-Gating on Notifications</h2>
+    <p>
+      Totals attaches category labels and up to 3 quick-categorize buttons to every transaction notification. In a retail
+      business with Cashiers, exposing internal COGS/tax categories or letting Cashiers mutate ledger categories from the
+      lock screen creates risk. Authentic gates notification categorization using
+      <code>quickCategorizeAllowedRoles</code> (defaulting to <code>["owner"]</code>) in
+      <code>notification_settings_provider.ts</code> and <code>notification_service.ts</code>.
+    </p>
+
+    <section class="quiz" aria-label="Retrieval Practice Quiz">
+      <h3>Quick Check (Retrieval Practice)</h3>
+
+      <div class="question" data-answer="1">
+        <p>1. How does Totals update multi-category rules for a counterparty?</p>
+        <div class="options">
+          <button class="opt" data-idx="0">Updates each matching row by primary key</button>
+          <button class="opt" data-idx="1">Deletes old rows and inserts new ones</button>
+          <button class="opt" data-idx="2">Stores category arrays inside one JSON column</button>
+        </div>
+        <div class="feedback"></div>
+      </div>
+
+      <div class="question" data-answer="2">
+        <p>2. Why does Authentic omit Totals' QR rule-scanner screen?</p>
+        <div class="options">
+          <button class="opt" data-idx="0">Camera permissions are unavailable in Expo Go</button>
+          <button class="opt" data-idx="1">QR payloads cannot encode UUID primary keys</button>
+          <button class="opt" data-idx="2">Supabase sync shares rules across Business devices</button>
+        </div>
+        <div class="feedback"></div>
+      </div>
+
+      <div class="question" data-answer="0">
+        <p>3. Which role receives quick-categorize notification actions by default?</p>
+        <div class="options">
+          <button class="opt" data-idx="0">Only Owner devices receive quick-categorize actions</button>
+          <button class="opt" data-idx="1">Only Cashier devices receive quick-categorize actions</button>
+          <button class="opt" data-idx="2">Every Business Member receives quick-categorize actions</button>
+        </div>
+        <div class="feedback"></div>
+      </div>
+    </section>
+
+    <p class="subtitle">
+      Have a follow-up question or want a deeper dive into <code>replaceRules</code> or <code>CategorizeTransactionSheet</code>?
+      Ask your teacher (the AI agent) anytime.
+    </p>
+  </main>
+
+  <script>
+    document.querySelectorAll(".question").forEach((q) => {
+      const answer = Number(q.dataset.answer);
+      const feedback = q.querySelector(".feedback");
+      const buttons = q.querySelectorAll("button.opt");
+      buttons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          buttons.forEach((b) => b.classList.remove("correct", "wrong"));
+          const idx = Number(btn.dataset.idx);
+          if (idx === answer) {
+            btn.classList.add("correct");
+            feedback.textContent = "Correct — locked in.";
+          } else {
+            btn.classList.add("wrong");
+            feedback.textContent = "Not quite — review the section above and try again.";
+          }
+        });
+      });
+    });
+  </script>
+</body>
+</html>

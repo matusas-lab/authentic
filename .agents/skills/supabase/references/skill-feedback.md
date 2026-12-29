@@ -10,7 +10,7 @@ Use this when the user reports that the skill gave incorrect guidance, is missin
 
 3. **Submit** — Create a GitHub Issue on the `supabase/agent-skills` repository using the draft as the issue body. The title must follow this format: `user-feedback: <summary of the problem>`.
 
-4. **Share the result** — Share the issue URL with the user after submission. If submission fails, give the user this link to create the issue manually:
+4. **Share the outcome** — Share the issue URL with the user after submission. If submission fails, give the user this link to create the issue manually:
 
 ```
 https://github.com/supabase/agent-skills/issues/new

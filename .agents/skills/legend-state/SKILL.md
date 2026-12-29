@@ -127,6 +127,27 @@ This skill provides rules, patterns, and reference documentation for **Legend-St
 
 ---
 
+## 1b. Authentic Project Patterns: Remote Sync (`pluginRemote`) & Testing
+
+1. **Use `persistSyncedObservable` for Supabase-synced providers** (`src/repositories/supabase_remote_plugin.ts`):
+   - Wire synced `{ byId: Record<string, Row> }` providers via `persistSyncedObservable(obs$, { local, table, onConflict })` so `ObservablePersistMMKVv4`, `offlineBehavior: 'retry'`, `allowSetIfError: true`, and the `WeakMap` binding for `retryPendingRemoteSync(obs$)` stay in one place.
+   - Keep `transaction_source_sms` strictly local-only (`persistObservable` with no `pluginRemote`).
+   - Register newly synced providers in `flushDefaultSyncedProviders()` (`src/services/remote_sync_service.ts`) in foreign-key order (e.g., `accounts` and `categories` before `transactions`).
+
+2. **`@legendapp/state@2.1.15` Remote Persistence Gotchas**:
+   - **Never let `pluginRemote.get()` reject**: `observablePersistRemoteFunctionsAdapter` does not catch errors from `get()`. Always catch offline/Supabase errors, set `params.state.error.set(err)`, and return `undefined` so local MMKV data is preserved and `syncState.isLoaded` resolves.
+   - **`sync()` runs only once per lifecycle**: Legend-State v2 has no built-in reconnect/foreground listener. In-session retries use `retryPendingRemoteSync(obs$)` (called from `src/services/remote_sync_service.ts` on `expo-network` reconnect, `AppState` `"active"`, and `ExpoSmsListenerBackground` in `index.ts`).
+   - **Do not retry via `obs.byId[id].set({ ...current })`**: Legend-State diffs objects and skips `onChange` when field values are identical.
+   - **Pending-delete guard in `get()`**: Skip remote rows whose `pending["byId/<id>"]` entry has `v === undefined`, and preserve local rows with pending edits under `byId/<id>`.
+   - **Startup replay & `getPendingChanges()`**: `persistObservable` startup replay clears `pending` in MMKV metadata (`<tableName>__m`), not in `syncState.getPendingChanges()`. Assert `<tableName>__m` `pending` in restart tests, and clear `getPendingChanges()` in `beforeEach` when reusing module-level observables.
+   - **EAS release builds**: `EXPO_PUBLIC_SUPABASE_*` variables are inlined at build time. Adding them in Expo Dashboard requires a fresh `eas build` before they take effect in a release APK.
+
+3. **Jest Isolation Ordering (`jest.isolateModulesAsync`)**:
+   - Always load `src/repositories/mmkv_persistence.ts`, call `mapPersistences.delete(ObservablePersistMMKVv4)`, and call `configureMmkvFactory(() => sharedBacking)` **before** requiring `supabase_remote_plugin.ts` or any provider (they import `business_provider.ts`, which binds MMKV at module import time).
+   - Use `// eslint-disable-next-line @typescript-eslint/no-require-imports` for isolated `require()` calls in CommonJS Jest (dynamic `await import()` fails without `--experimental-vm-modules`).
+
+---
+
 ## 2. Topic References in this Skill
 
 For in-depth official documentation, refer to the files in [`./references/`](./references/):
