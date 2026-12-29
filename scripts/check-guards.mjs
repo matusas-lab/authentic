@@ -81,6 +81,8 @@ const uiDirs = [
 const inlineAggregationRe = /\b(?:accounts|transactions|bankSummaries)\s*\.reduce\s*\(/;
 const hardcodedColorPropRe =
   /(?:color|bg|backgroundColor|borderColor|tintColor|stroke|fill)\s*=\s*["'`](?:#[0-9a-fA-F]{3,8}|rgba?\s*\()/;
+const tamaguiDollarPropRe =
+  /\b(?:p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|mr|gap|rounded|bg|color|borderColor|fontSize)\s*=\s*["'`]\$/;
 const MAX_ROUTE_LINES = 150;
 
 for (const dir of uiDirs) {
@@ -95,6 +97,11 @@ for (const dir of uiDirs) {
     if (hardcodedColorPropRe.test(content)) {
       errors.push(
         `Hardcoded color in \`${relPath}\`: use semantic Tamagui theme keys or \`useTheme()\` instead of hex/rgba literals.`,
+      );
+    }
+    if (tamaguiDollarPropRe.test(content)) {
+      errors.push(
+        `Legacy \`$\`-prefixed Tamagui token in \`${relPath}\`: use bare token/theme names (tamagui/SKILL.md §2.2).`,
       );
     }
     if (
@@ -147,6 +154,68 @@ if (fs.existsSync(patternsPath)) {
     errors.push(
       `Failed to parse \`assets/sms_patterns.json\`: ${err instanceof Error ? err.message : String(err)}`,
     );
+  }
+}
+
+// 6. Prevent UI screens/components from coupling directly to Supabase client, remote sync, or unbatched multi-repo writes
+for (const dir of uiDirs) {
+  for (const filePath of walkTsFiles(dir)) {
+    const content = fs.readFileSync(filePath, "utf8");
+    const rel = path.relative(root, filePath).replace(/\\/g, "/");
+    if (/from\s+["'](?:@\/|\.\.?\/)+lib\/supabase(?:\/client)?["']/.test(content)) {
+      errors.push(
+        `UI file \`${rel}\` must not import \`lib/supabase\` directly; call \`src/services/\` or \`src/repositories/\` instead.`,
+      );
+    }
+    if (/supabase_remote_plugin/.test(content)) {
+      errors.push(
+        `UI file \`${rel}\` must not import \`supabase_remote_plugin\` directly.`,
+      );
+    }
+    if (
+      rel.startsWith("src/app/") &&
+      /from\s+["'](?:@\/|\.\.?\/)+repositories\//.test(content)
+    ) {
+      errors.push(
+        `Route file \`${rel}\` must not import \`src/repositories/\` directly; delegate to \`src/services/\` or \`src/components/\`.`,
+      );
+    }
+    if (
+      /replaceAutoCategoryRules/.test(content) &&
+      /setTransactionCategory/.test(content)
+    ) {
+      errors.push(
+        `UI file \`${rel}\` must use batched \`categorizeTransactionWithRules\` instead of combining \`replaceAutoCategoryRules\` and \`setTransactionCategory\`.`,
+      );
+    }
+  }
+}
+
+// 7. Guard SQL migrations: valid timestamped filenames, no duplicate timestamps, and no `->` inside `COALESCE(..., '')`
+const migrationsDir = path.join(root, "src", "lib", "supabase", "migrations");
+if (fs.existsSync(migrationsDir)) {
+  const seenTimestamps = new Map();
+  for (const entry of fs.readdirSync(migrationsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".sql")) continue;
+    const tsMatch = /^(\d{14})_[a-z0-9_]+\.sql$/.exec(entry.name);
+    if (!tsMatch) {
+      errors.push(
+        `Migration \`src/lib/supabase/migrations/${entry.name}\` must match \`<14-digit-timestamp>_<snake_case_name>.sql\`.`,
+      );
+    } else if (seenTimestamps.has(tsMatch[1])) {
+      errors.push(
+        `Duplicate migration timestamp \`${tsMatch[1]}\` in \`src/lib/supabase/migrations/\`: \`${seenTimestamps.get(tsMatch[1])}\` and \`${entry.name}\`.`,
+      );
+    } else {
+      seenTimestamps.set(tsMatch[1], entry.name);
+    }
+    const sqlPath = path.join(migrationsDir, entry.name);
+    const sql = fs.readFileSync(sqlPath, "utf8");
+    if (/COALESCE\s*\([^;\n]*?\s->\s*'[^']+'\s*,\s*''\s*\)/i.test(sql)) {
+      errors.push(
+        `Migration \`src/lib/supabase/migrations/${entry.name}\` uses \`->\` (jsonb) inside \`COALESCE(..., '')\`: use \`->>\` (text) to avoid Postgres 22P02.`,
+      );
+    }
   }
 }
 

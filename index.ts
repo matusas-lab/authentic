@@ -2,16 +2,15 @@
 import "expo-router/entry";
 import type { SmsBackgroundTaskData } from "expo-sms-listener";
 import { AppRegistry } from "react-native";
-import { bootstrapCoreStorage } from "./src/bootstrap/app_bootstrap";
-import { initializeDefaultBusinessContext } from "./src/repositories/business_repository";
-import { onBackgroundMessage } from "./src/services/sms_service";
+import { runHeadlessSmsBackgroundTask } from "./src/bootstrap/headless_sms_task";
+import { installGlobalErrorHandlers } from "./src/utils/device_diagnostics";
 
-// headless SMS when the app is FULLY CLOSED (deep sleep / killed by OS)
+installGlobalErrorHandlers();
+
+// Headless SMS when the app is FULLY CLOSED (deep sleep / killed by OS)
 AppRegistry.registerHeadlessTask(
   "ExpoSmsListenerBackground",
   () => async (data: SmsBackgroundTaskData) => {
-    bootstrapCoreStorage();
-    initializeDefaultBusinessContext();
-    await onBackgroundMessage(data);
+    await runHeadlessSmsBackgroundTask(data);
   },
 );

@@ -20,6 +20,8 @@ expo-env.d.ts
 
 # Metro
 .metro-health-check*
+.metro.log
+.device.log
 
 # debug
 npm-debug.*
@@ -67,3 +69,4 @@ script_*
 stream_preview.*
 tag9_*
 reference-totals/
+**/.temp/

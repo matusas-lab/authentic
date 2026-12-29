@@ -12,6 +12,19 @@ module.exports = defineConfig([
     ignores: ["dist/*", ".expo/**", "coverage/**"],
   },
   {
+    files: ["scripts/**/*.{js,mjs,ts}"],
+    languageOptions: {
+      globals: {
+        process: "readonly",
+        console: "readonly",
+        Buffer: "readonly",
+        fetch: "readonly",
+        __dirname: "readonly",
+        __filename: "readonly",
+      },
+    },
+  },
+  {
     files: ["src/**/*.{ts,tsx}", "modules/**/*.{ts,tsx}", "index.ts"],
     rules: {
       "no-eval": "error",
@@ -81,7 +94,7 @@ module.exports = defineConfig([
     },
   },
   {
-    files: ["src/lib/supabase/client.ts"],
+    files: ["src/lib/supabase/client.ts", "src/lib/supabase/supabase.web.ts"],
     rules: {
       "no-restricted-imports": [
         "error",

@@ -9,7 +9,8 @@
       "distribution": "internal"
     },
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": { "APP_VARIANT": "preview" }           
     },
     "production": {
       "autoIncrement": true
