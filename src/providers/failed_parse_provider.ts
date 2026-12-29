@@ -1,7 +1,8 @@
 import { computed, observable } from "@legendapp/state";
-import { persistObservable } from "@legendapp/state/persist";
 import type { FailedParse } from "../models/failed_parse";
-import { ObservablePersistMMKVv4 } from "../repositories/mmkv_persistence";
+import { persistSyncedObservable } from "../repositories/supabase_remote_plugin";
+
+export const FAILED_PARSE_STORAGE_KEY = "authentic_failed_parses";
 
 export interface FailedParseEntry extends FailedParse {
   client_id: string;
@@ -15,9 +16,16 @@ export const failedParseProvider$ = observable<FailedParseProviderState>({
   byId: {},
 });
 
-persistObservable(failedParseProvider$, {
-  local: "authentic_failed_parses",
-  pluginLocal: ObservablePersistMMKVv4,
+persistSyncedObservable<
+  "failed_parses",
+  FailedParseProviderState,
+  FailedParseEntry
+>(failedParseProvider$, {
+  local: FAILED_PARSE_STORAGE_KEY,
+  table: "failed_parses",
+  onConflict: "id",
+  toRemoteRow: ({ client_id: _clientId, ...row }) => row,
+  fromRemoteRow: (row) => ({ ...row, client_id: row.id }),
 });
 
 export const failedParseList$ = computed<FailedParseEntry[]>(() =>

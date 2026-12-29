@@ -4,14 +4,14 @@ import type {
   TablesInsert,
   TablesUpdate,
 } from "../lib/supabase/database.types";
-import { nowIsoString } from "./_id";
+import { generateUuidV4, nowIsoString } from "./_id";
 
 export type FailedParse = Tables<"failed_parses">;
 export type FailedParseInsert = TablesInsert<"failed_parses">;
 export type FailedParseUpdate = TablesUpdate<"failed_parses">;
 
 export const failedParseSchema = z.object({
-  id: z.number().int(),
+  id: z.string().uuid(),
   business_id: z.string().uuid().nullable(),
   source_device_id: z.string().uuid().nullable(),
   sender: z.string().min(1),
@@ -22,7 +22,7 @@ export const failedParseSchema = z.object({
 });
 
 export interface CreateFailedParseParams {
-  id?: number;
+  id?: string;
   business_id?: string | null;
   source_device_id?: string | null;
   sender: string;
@@ -34,7 +34,7 @@ export interface CreateFailedParseParams {
 
 export function createFailedParse(params: CreateFailedParseParams): FailedParse {
   return {
-    id: params.id ?? Date.now(),
+    id: params.id ?? generateUuidV4(),
     business_id: params.business_id ?? null,
     source_device_id: params.source_device_id ?? null,
     sender: params.sender,

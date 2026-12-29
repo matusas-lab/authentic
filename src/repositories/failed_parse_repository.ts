@@ -1,5 +1,4 @@
 import { batch } from "@legendapp/state";
-import { generateUuidV4 } from "../models/_id";
 import {
   type CreateFailedParseParams,
   type FailedParse,
@@ -14,7 +13,8 @@ function isFailedParseRecord(
   item: FailedParse | CreateFailedParseParams,
 ): item is FailedParse {
   return (
-    typeof item.id === "number" &&
+    typeof item.id === "string" &&
+    item.id.length > 0 &&
     typeof item.received_at === "string" &&
     item.received_at.length > 0 &&
     "business_id" in item &&
@@ -42,7 +42,7 @@ export function addFailedParse(
     ("client_id" in item && typeof item.client_id === "string"
       ? item.client_id.trim()
       : "") ||
-    generateUuidV4();
+    base.id;
 
   const entry: FailedParseEntry = {
     ...base,
@@ -53,52 +53,38 @@ export function addFailedParse(
   return entry;
 }
 
-export function deleteFailedParse(clientIdOrId: string | number): void {
-  if (typeof clientIdOrId === "string") {
-    const key = clientIdOrId.trim();
-    if (!key) return;
-    if (failedParseProvider$.byId.peek()[key]) {
-      failedParseProvider$.byId[key].delete();
-      return;
-    }
+export function deleteFailedParse(clientIdOrId: string): void {
+  const key = clientIdOrId.trim();
+  if (!key) return;
+
+  if (failedParseProvider$.byId.peek()[key]) {
+    failedParseProvider$.byId[key].delete();
+    return;
   }
 
-  const numericId =
-    typeof clientIdOrId === "number" ? clientIdOrId : Number(clientIdOrId);
-  if (!Number.isFinite(numericId)) return;
-
-  for (const [key, entry] of Object.entries(
+  for (const [entryKey, entry] of Object.entries(
     failedParseProvider$.byId.peek(),
   )) {
-    if (entry.id === numericId) {
-      failedParseProvider$.byId[key].delete();
+    if (entry.id === key) {
+      failedParseProvider$.byId[entryKey].delete();
     }
   }
 }
 
-export function deleteFailedParsesByIds(
-  ids: readonly (string | number)[],
-): void {
+export function deleteFailedParsesByIds(ids: readonly string[]): void {
   if (ids.length === 0) return;
 
-  const stringKeys = new Set<string>();
-  const numericIds = new Set<number>();
-
+  const keys = new Set<string>();
   for (const id of ids) {
-    if (typeof id === "string") {
-      const trimmed = id.trim();
-      if (trimmed) stringKeys.add(trimmed);
-      const parsed = Number(trimmed);
-      if (Number.isFinite(parsed)) numericIds.add(parsed);
-    } else if (Number.isFinite(id)) {
-      numericIds.add(id);
-    }
+    const trimmed = id.trim();
+    if (trimmed) keys.add(trimmed);
   }
+  if (keys.size === 0) return;
 
   batch(() => {
     const entries = failedParseProvider$.byId.peek();
     for (const [key, entry] of Object.entries(entries)) {
-      if (stringKeys.has(key) || numericIds.has(entry.id)) {
+      if (keys.has(key) || keys.has(entry.id)) {
         failedParseProvider$.byId[key].delete();
       }
     }
