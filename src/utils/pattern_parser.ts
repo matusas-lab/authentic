@@ -5,12 +5,62 @@
  */
 
 import type { Bank } from "../models/bank";
-import type { SmsPattern } from "../models/sms_pattern";
+import { compilePatternRegex, type SmsPattern } from "../models/sms_pattern";
 import { getBanks } from "../services/bank_config_service";
+import { recordDiagnostic } from "./device_diagnostics";
 import {
   extractReferenceFromLink,
   extractTransactionLinkFromMessage,
 } from "./transaction_link_utils";
+
+const MAX_COMPILED_REGEX_CACHE_SIZE = 256;
+const _compiledRegexCache = new Map<string, RegExp | Error>();
+
+export function clearPatternRegexCacheForTests(): void {
+  _compiledRegexCache.clear();
+}
+
+function cacheCompiledPatternEntry(
+  regexSource: string,
+  entry: RegExp | Error,
+): void {
+  if (_compiledRegexCache.size >= MAX_COMPILED_REGEX_CACHE_SIZE) {
+    const oldestKey = _compiledRegexCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      _compiledRegexCache.delete(oldestKey);
+    }
+  }
+  _compiledRegexCache.set(regexSource, entry);
+}
+
+function getCompiledPatternRegex(pattern: SmsPattern): RegExp | null {
+  const cached = _compiledRegexCache.get(pattern.regex);
+  if (cached) {
+    return cached instanceof Error ? null : cached;
+  }
+
+  try {
+    const compiled = compilePatternRegex(pattern.regex);
+    cacheCompiledPatternEntry(pattern.regex, compiled);
+    return compiled;
+  } catch (error) {
+    const compileError =
+      error instanceof Error ? error : new Error(String(error));
+    cacheCompiledPatternEntry(pattern.regex, compileError);
+    recordDiagnostic({
+      category: "sms_ingestion",
+      severity: "warn",
+      code: "PATTERN_REGEX_ERROR",
+      message: "Failed to compile SMS pattern regex; skipping pattern.",
+      error: compileError,
+      context: {
+        bankId: pattern.bankId,
+        description: pattern.description ?? null,
+      },
+    });
+    return null;
+  }
+}
 
 export interface ParsedTransactionDetails {
   type: string;
@@ -44,14 +94,32 @@ export async function extractTransactionDetails(
 ): Promise<ParsedTransactionDetails | null> {
   const cleanBody = messageBody.trim();
   const effectiveTimestamp = receivedAt ?? new Date();
+  let resolvedBanks: readonly Bank[] | undefined = banks;
+
+  async function resolveAvailableBanks(): Promise<readonly Bank[]> {
+    if (resolvedBanks) return resolvedBanks;
+    try {
+      resolvedBanks = await getBanks({ allowRemoteFetch: false });
+    } catch (error) {
+      recordDiagnostic({
+        category: "sms_ingestion",
+        severity: "warn",
+        code: "PATTERN_BANK_LOOKUP_ERROR",
+        message: "Failed to load banks while masking extracted account number.",
+        error,
+      });
+      resolvedBanks = [];
+    }
+    return resolvedBanks;
+  }
 
   for (const pattern of patterns) {
+    const regExp = getCompiledPatternRegex(pattern);
+    if (!regExp) {
+      continue;
+    }
+
     try {
-      const sanitizedRegex = pattern.regex.replace(
-        /\(\?P<([a-zA-Z0-9]+)>/g,
-        "(?<$1>",
-      );
-      const regExp = new RegExp(sanitizedRegex, "mis");
       const match = regExp.exec(cleanBody);
 
       if (match == null) continue;
@@ -78,8 +146,7 @@ export async function extractTransactionDetails(
       if ("account" in groups && groups["account"] !== undefined) {
         const raw = groups["account"];
         if (raw != null) {
-          const availableBanks =
-            banks ?? (await getBanks({ allowRemoteFetch: false }));
+          const availableBanks = await resolveAvailableBanks();
           const bank = availableBanks.find((b) => b.id === pattern.bankId);
 
           if (
@@ -199,8 +266,18 @@ export async function extractTransactionDetails(
       }
 
       return extracted;
-    } catch {
-      // Continue to next pattern
+    } catch (error) {
+      recordDiagnostic({
+        category: "sms_ingestion",
+        severity: "warn",
+        code: "PATTERN_EXTRACT_ERROR",
+        message: "Unexpected error while extracting transaction fields from SMS.",
+        error,
+        context: {
+          bankId: pattern.bankId,
+          description: pattern.description ?? null,
+        },
+      });
     }
   }
 

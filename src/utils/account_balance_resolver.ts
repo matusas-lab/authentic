@@ -7,48 +7,75 @@ import type { Account } from "../models/account";
 import type { Transaction } from "../models/transaction";
 export { transactionBalanceDelta } from "./transaction_amounts";
 
-function parseTransactionTimestampMs(
-  transaction: Pick<Transaction, "transaction_at" | "captured_at">,
-): number | null {
-  const raw = transaction.transaction_at ?? transaction.captured_at;
+export type BalanceSortableTransaction = Pick<
+  Transaction,
+  "current_balance" | "transaction_at" | "captured_at"
+> &
+  Partial<Pick<Transaction, "id" | "created_at" | "source_fingerprint">>;
+
+export function roundCurrencyAmount(value: number): number {
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function parseIsoTimestampMs(raw: string | null | undefined): number | null {
   if (!raw) return null;
   const parsed = Date.parse(raw);
   return Number.isNaN(parsed) ? null : parsed;
 }
 
+function compareNullableTimestamps(
+  a: number | null,
+  b: number | null,
+): number {
+  if (a !== null && b !== null) return a - b;
+  if (a !== null) return 1;
+  if (b !== null) return -1;
+  return 0;
+}
+
+function compareTransactionsForLatestBalance(
+  candidate: BalanceSortableTransaction,
+  currentBest: BalanceSortableTransaction,
+): number {
+  const txTimeCmp = compareNullableTimestamps(
+    parseIsoTimestampMs(candidate.transaction_at ?? candidate.captured_at),
+    parseIsoTimestampMs(currentBest.transaction_at ?? currentBest.captured_at),
+  );
+  if (txTimeCmp !== 0) return txTimeCmp;
+
+  const capturedCmp = compareNullableTimestamps(
+    parseIsoTimestampMs(candidate.captured_at),
+    parseIsoTimestampMs(currentBest.captured_at),
+  );
+  if (capturedCmp !== 0) return capturedCmp;
+
+  const createdCmp = compareNullableTimestamps(
+    parseIsoTimestampMs(candidate.created_at),
+    parseIsoTimestampMs(currentBest.created_at),
+  );
+  if (createdCmp !== 0) return createdCmp;
+
+  const candidateKey = candidate.id ?? candidate.source_fingerprint ?? "";
+  const bestKey = currentBest.id ?? currentBest.source_fingerprint ?? "";
+  return candidateKey.localeCompare(bestKey);
+}
+
 export function latestParsedBalanceAfter(
-  transactions: Iterable<
-    Pick<Transaction, "current_balance" | "transaction_at" | "captured_at">
-  >,
+  transactions: Iterable<BalanceSortableTransaction>,
 ): number | null {
+  let latestTx: BalanceSortableTransaction | null = null;
   let latestBalance: number | null = null;
-  let latestTimeMs: number | null = null;
 
   for (const transaction of transactions) {
     const parsedBalance = transaction.current_balance;
     if (parsedBalance == null || !Number.isFinite(parsedBalance)) continue;
 
-    const transactionTimeMs = parseTransactionTimestampMs(transaction);
-    if (latestBalance === null) {
-      latestBalance = parsedBalance;
-      latestTimeMs = transactionTimeMs;
-      continue;
-    }
-
-    if (transactionTimeMs === null && latestTimeMs !== null) {
-      continue;
-    }
-
     if (
-      transactionTimeMs !== null &&
-      (latestTimeMs === null || transactionTimeMs >= latestTimeMs)
+      latestTx === null ||
+      compareTransactionsForLatestBalance(transaction, latestTx) > 0
     ) {
-      latestBalance = parsedBalance;
-      latestTimeMs = transactionTimeMs;
-      continue;
-    }
-
-    if (transactionTimeMs === null && latestTimeMs === null) {
+      latestTx = transaction;
       latestBalance = parsedBalance;
     }
   }
@@ -64,16 +91,13 @@ export function resolveDisplayedAccountBalance({
   isCashAccount,
 }: {
   account: Pick<Account, "balance">;
-  accountTransactions: readonly Pick<
-    Transaction,
-    "current_balance" | "transaction_at" | "captured_at"
-  >[];
+  accountTransactions: readonly BalanceSortableTransaction[];
   bankAccountCount: number;
   cashBalanceDelta: number;
   isCashAccount: boolean;
 }): number {
   if (isCashAccount) {
-    return (account.balance ?? 0) + cashBalanceDelta;
+    return roundCurrencyAmount((account.balance ?? 0) + cashBalanceDelta);
   }
 
   // For banks with a single linked account, the latest SMS "balance after"
@@ -92,14 +116,18 @@ export function includedAccountBalanceTotal({
   accounts,
   resolvedBalances = {},
 }: {
-  accounts: readonly Pick<Account, "id" | "balance" | "include_in_totals" | "is_dormant">[];
+  accounts: readonly Pick<
+    Account,
+    "id" | "balance" | "include_in_totals" | "is_dormant"
+  >[];
   resolvedBalances?: Readonly<Record<string, number>>;
 }): number {
-  return accounts
+  const sum = accounts
     .filter((account) => account.include_in_totals && !account.is_dormant)
     .reduce(
-      (sum, account) =>
-        sum + (resolvedBalances[account.id] ?? account.balance ?? 0),
+      (acc, account) =>
+        acc + (resolvedBalances[account.id] ?? account.balance ?? 0),
       0,
     );
+  return roundCurrencyAmount(sum);
 }

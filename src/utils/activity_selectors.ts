@@ -16,6 +16,10 @@ import {
 } from "@/utils/account_detail_selectors";
 import { getBankShortLabel } from "@/utils/formatters";
 import {
+  type SelfTransferContext,
+  isSelfTransferTransaction,
+} from "@/utils/self_transfer_utils";
+import {
   transactionExpenseAmount,
   transactionIncomeAmount,
 } from "@/utils/transaction_amounts";
@@ -81,6 +85,7 @@ export function computeActivityLedgerSnapshot(
   requestedPage: number = 1,
   pageSize: number = ACTIVITY_PAGE_SIZE,
   calendarMode: AppCalendarMode = "gc",
+  selfTransferContext: SelfTransferContext = {},
 ): ActivityLedgerSnapshot {
   const normalizedSearch = filter.searchTerm.trim().toLowerCase();
   const selectedCategorySet = new Set(filter.categoryIds);
@@ -155,7 +160,7 @@ export function computeActivityLedgerSnapshot(
   let totalIncome = 0;
   let totalExpenses = 0;
   for (const tx of sorted) {
-    const isSelfTransfer = tx.flow_type === "INTERNAL_TRANSFER";
+    const isSelfTransfer = isSelfTransferTransaction(tx, selfTransferContext);
     totalIncome += transactionIncomeAmount(tx, { isSelfTransfer });
     totalExpenses += transactionExpenseAmount(tx, { isSelfTransfer });
   }
@@ -179,6 +184,50 @@ export function computeActivityLedgerSnapshot(
     totalPages,
     activeFilterCount: countActiveActivityFilters(filter),
   };
+}
+
+export type PaginationToken = number | "ellipsis";
+
+export function buildVisiblePageNumbers(
+  currentPage: number,
+  totalPages: number,
+  maxButtons: number = 5,
+): PaginationToken[] {
+  const safeTotal = Math.max(1, Math.floor(totalPages));
+  const safeMax = Math.max(3, Math.floor(maxButtons));
+  const safeCurrent = Math.min(safeTotal, Math.max(1, Math.floor(currentPage)));
+
+  if (safeTotal <= safeMax) {
+    return Array.from({ length: safeTotal }, (_, idx) => idx + 1);
+  }
+
+  const innerSlots = Math.max(1, safeMax - 2);
+  let windowStart = Math.max(2, safeCurrent - Math.floor(innerSlots / 2));
+  let windowEnd = windowStart + innerSlots - 1;
+  if (windowEnd >= safeTotal) {
+    windowEnd = safeTotal - 1;
+    windowStart = Math.max(2, windowEnd - innerSlots + 1);
+  }
+
+  const tokens: PaginationToken[] = [1];
+  if (windowStart === 3) {
+    tokens.push(2);
+  } else if (windowStart > 3) {
+    tokens.push("ellipsis");
+  }
+
+  for (let p = windowStart; p <= windowEnd; p += 1) {
+    tokens.push(p);
+  }
+
+  if (windowEnd === safeTotal - 2) {
+    tokens.push(safeTotal - 1);
+  } else if (windowEnd < safeTotal - 2) {
+    tokens.push("ellipsis");
+  }
+
+  tokens.push(safeTotal);
+  return tokens;
 }
 
 export function resolveActivityAccountLabel(

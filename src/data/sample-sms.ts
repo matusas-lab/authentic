@@ -1,6 +1,7 @@
 export interface SampleSms {
   bank: string;
   rawSms: string;
+  note?: string;
 }
 
 export const SAMPLE_SMS: SampleSms[] = [
@@ -17,7 +18,16 @@ export const SAMPLE_SMS: SampleSms[] = [
   {
     bank: "CBE",
     rawSms:
-      "Dear Matusala Abrha Alemayoh You have received ETB 2,500.00 from account 1***8132 (Abubeker Demissise Shewanega) to your account 1***4623. Your current balance is ETB2,695.27. Thanks for Banking with CBE. https://mbreciept.cbe.com.et/v2-hfHCxzIrFFkAajkLwkVD",
+      "Dear Matusala Abrha Alemayoh You have received(Test) ETB 2,500.00 from account 1***8132 (Petros Abrha Alemayoh) to your account 1***4623. Your current balance is ETB2,695.27. Thanks for Banking with CBE. https://mbreciept.cbe.com.et/v2-hfHCxzIrFFkAajkLwkVD",
+
+    note: "intentionally failed parse",
+  },
+  {
+    bank: "CBE",
+    rawSms:
+      "Dear Matusala Abrha Alemayoh You have received(Test) ETB 2,500.00 from account 1***8132 (Petros Abrha Alemayoh) to your account. Your current balance is ETB2,695.27. Thanks for Banking with CBE. https://mbreciept.cbe.com.et/v2-hfHCxzIrFFkAajkLwkVD",
+
+    note: "intentionally failed sms parse with no owner account #",
   },
   {
     bank: "CBE",
@@ -41,6 +51,25 @@ export const SAMPLE_SMS: SampleSms[] = [
   },
   {
     bank: "If Reloading... ever hangs again after a Metro restart, force-stop the app once instead of repeatedly pressing r:",
-    rawSms: "adb shell am force-stop com.matusalab.authlegend",
+    rawSms: "adb shell am force-stop com.matusalab.authentic",
   },
 ];
+
+// Paste this into @sms_pattern.json file to pass for testing purpose
+// {
+//   "bankId": 1,
+//   "senderId": "CBE",
+//   "regex": "You\\s+have\\s+received\\(Test\\)\\s+ETB\\s*(?<amount>[\\d,]+(?:\\.\\d+)?)\\s+from\\s+account\\s+(?<senderAccount>[\\d\\*]+)\\s*\\((?<sender>[^)]+)\\)\\s+to\\s+your\\s+account\\s+(?<account>[\\d\\*]+)[\\s\\S]*?Your\\s+current\\s+balance\\s+is\\s+ETB\\s*(?<balance>[\\d,]+(?:\\.\\d+)?)[\\s\\S]*?https?:\\/\\/[^\\s\\/]+\\/(?<reference>[\\w\\-]+)",
+//   "type": "CREDIT",
+//   "description": "CBE Received(Test) from Account with Sender Name (Mbreciept URL)",
+//   "refRequired": true,
+//   "hasAccount": true,
+//   "mapping": {
+//     "amount": 1,
+//     "senderAccount": 2,
+//     "sender": 3,
+//     "account": 4,
+//     "balance": 5,
+//     "reference": 6
+//   }
+// },

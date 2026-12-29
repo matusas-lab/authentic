@@ -5,7 +5,11 @@ import {
   selectedCategoryIds,
 } from "../../models/transaction";
 import { findBestBankForSenderAddress } from "../bank_sender_matcher";
-import { extractTransactionDetails } from "../pattern_parser";
+import { extractTransactionDetails, clearPatternRegexCacheForTests } from "../pattern_parser";
+import {
+  listDiagnostics,
+  resetDiagnosticsForTests,
+} from "../device_diagnostics";
 import {
   canonicalSmsReference,
   scopeSmsReference,
@@ -14,6 +18,7 @@ import { buildExactAmountAndBalanceDeduplicationPlans } from "../transaction_dup
 import {
   extractReferenceFromLink,
   inferTransactionLink,
+  normalizeHttpUrl,
 } from "../transaction_link_utils";
 
 describe("SMS Utils Canonical Parity", () => {
@@ -163,5 +168,78 @@ describe("SMS Utils Canonical Parity", () => {
     expect(
       inferTransactionLink({ bankId: 6, reference: "TB12345" }),
     ).toBe("https://transactioninfo.ethiotelecom.et/receipt/TB12345");
+  });
+
+  it("caches compiled pattern regexes, logs PATTERN_REGEX_ERROR once per bad pattern, and continues matching", async () => {
+    clearPatternRegexCacheForTests();
+    resetDiagnosticsForTests();
+
+    const cbe = createBank({
+      id: 1,
+      code: "CBE",
+      name: "Commercial Bank Of Ethiopia",
+      short_name: "CBE",
+      sender_ids: ["CBE"],
+      mask_pattern: 3,
+      uniform_masking: true,
+    });
+
+    const patterns = [
+      {
+        bankId: 1,
+        senderId: "CBE",
+        regex: "(?<amount>[unclosed",
+        type: "DEBIT" as const,
+        description: "Broken regex pattern",
+        refRequired: false,
+        hasAccount: false,
+      },
+      {
+        bankId: 1,
+        senderId: "CBE",
+        regex: "debited with ETB (?<amount>[\\d,.]+)",
+        type: "DEBIT" as const,
+        description: "Valid fallback pattern",
+        refRequired: false,
+        hasAccount: false,
+      },
+    ];
+
+    const receivedAt = new Date("2026-11-20T09:00:00.000Z");
+    const first = await extractTransactionDetails(
+      "Your account was debited with ETB 250.00",
+      "CBE",
+      receivedAt,
+      patterns,
+      { banks: [cbe] },
+    );
+    const second = await extractTransactionDetails(
+      "Your account was debited with ETB 350.00",
+      "CBE",
+      receivedAt,
+      patterns,
+      { banks: [cbe] },
+    );
+
+    expect(first?.amount).toBe(250);
+    expect(second?.amount).toBe(350);
+
+    const compileErrors = listDiagnostics().filter(
+      (entry) => entry.code === "PATTERN_REGEX_ERROR",
+    );
+    expect(compileErrors).toHaveLength(1);
+    expect(compileErrors[0]?.context).toEqual({
+      bankId: 1,
+      description: "Broken regex pattern",
+    });
+  });
+
+  it("normalizes http/https URLs without relying on URL.canParse", () => {
+    expect(normalizeHttpUrl(" https://receipts.cbe.et/tx/123). ")).toBe(
+      "https://receipts.cbe.et/tx/123",
+    );
+    expect(normalizeHttpUrl("javascript:alert(1)")).toBeNull();
+    expect(normalizeHttpUrl("not a valid url")).toBeNull();
+    expect(normalizeHttpUrl(null)).toBeNull();
   });
 });

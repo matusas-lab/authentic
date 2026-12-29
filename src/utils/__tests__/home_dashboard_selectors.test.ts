@@ -7,6 +7,7 @@ import {
   homeDashboardMetrics$,
 } from "@/providers/transaction_selectors";
 import { clearAccounts } from "@/repositories/account_repository";
+import { initializeDefaultBusinessContext } from "@/repositories/business_repository";
 import {
   clearTransactions,
   upsertTransaction,
@@ -22,6 +23,7 @@ const BIZ_ID = "00000000-0000-4000-8000-000000000001";
 
 describe("M2-03 Selectors & Services: Transaction Amounts, Home Metrics & Cash Wallet", () => {
   beforeEach(() => {
+    initializeDefaultBusinessContext();
     clearTransactions();
     clearAccounts();
   });
@@ -137,6 +139,7 @@ describe("M2-03 Selectors & Services: Transaction Amounts, Home Metrics & Cash W
       upsertTransaction(
         createTransaction({
           business_id: BIZ_ID,
+          account_id: "11111111-1111-4111-8111-111111111111",
           bank_id: 1,
           amount: 400,
           type: "CREDIT",

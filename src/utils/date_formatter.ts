@@ -1,5 +1,6 @@
 import Kenat, { toEC, toGC } from "kenat";
 import type { AppCalendarMode } from "../providers/business_provider";
+import { recordDiagnostic } from "./device_diagnostics";
 
 export interface CalendarDateParts {
   readonly year: number;
@@ -7,7 +8,22 @@ export interface CalendarDateParts {
   readonly day: number;
 }
 
+function isValidDate(date: Date | null | undefined): date is Date {
+  return date instanceof Date && !Number.isNaN(date.getTime());
+}
+
+function formatGregorianDate(date: Date): string {
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
 export function toEthiopianDateParts(date: Date): CalendarDateParts {
+  if (!isValidDate(date)) {
+    throw new RangeError("Invalid date passed to toEthiopianDateParts.");
+  }
   return toEC(date.getFullYear(), date.getMonth() + 1, date.getDate());
 }
 
@@ -23,25 +39,37 @@ export function formatCalendarDate(
   date: Date,
   calendarMode: AppCalendarMode = "gc",
 ): string {
-  if (calendarMode === "ec") {
-    return new Kenat(date).format({
-      calendar: "ethiopian",
-      lang: "english",
-    });
+  if (!isValidDate(date)) {
+    return "Unknown";
   }
 
-  return date.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  if (calendarMode === "ec") {
+    try {
+      return new Kenat(date).format({
+        calendar: "ethiopian",
+        lang: "english",
+      });
+    } catch (error) {
+      recordDiagnostic({
+        category: "date_format",
+        severity: "warn",
+        code: "DATE_KENAT_FORMAT_ERROR",
+        message: "Ethiopian calendar formatting failed; falling back to Gregorian.",
+        error,
+        context: { timestampMs: date.getTime() },
+      });
+      return formatGregorianDate(date);
+    }
+  }
+
+  return formatGregorianDate(date);
 }
 
 export function formatCalendarDateTime(
   date: Date | null,
   calendarMode: AppCalendarMode = "gc",
 ): string {
-  if (!date) return "Unknown";
+  if (!isValidDate(date)) return "Unknown";
 
   if (calendarMode === "ec") {
     const ecDate = formatCalendarDate(date, "ec");
@@ -62,7 +90,7 @@ export function formatCalendarDateTime(
 }
 
 export function formatTimeHHMM(date: Date | null): string {
-  if (!date) return "";
+  if (!isValidDate(date)) return "";
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
   return `${hours}:${minutes}`;
@@ -77,7 +105,7 @@ export function parseIsoDateString(raw: string): Date | null {
 }
 
 export function formatIsoDateString(date: Date | null): string {
-  if (!date) return "";
+  if (!isValidDate(date)) return "";
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");

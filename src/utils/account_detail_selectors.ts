@@ -6,6 +6,10 @@ import {
 } from "@/utils/account_identity";
 import { formatCalendarDate } from "@/utils/date_formatter";
 import {
+  type SelfTransferContext,
+  isSelfTransferTransaction,
+} from "@/utils/self_transfer_utils";
+import {
   transactionExpenseAmount,
   transactionIncomeAmount,
 } from "@/utils/transaction_amounts";
@@ -56,6 +60,9 @@ export interface AccountTransactionsSnapshot {
 export const UNCATEGORIZED_FILTER_ID = "__uncategorized__";
 
 export function formatDateKey(date: Date): string {
+  if (Number.isNaN(date.getTime())) {
+    return "unknown";
+  }
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
@@ -66,6 +73,9 @@ export function formatDateHeaderLabel(
   date: Date,
   calendarMode: AppCalendarMode = "gc",
 ): string {
+  if (Number.isNaN(date.getTime())) {
+    return "Unknown date";
+  }
   return formatCalendarDate(date, calendarMode);
 }
 
@@ -123,6 +133,24 @@ export function matchesTransactionSearch(
   return haystack.includes(normalizedSearch);
 }
 
+function appendTransactionToDateGroup(
+  groupsByKey: Map<string, { label: string; items: Transaction[] }>,
+  tx: Transaction,
+  calendarMode: AppCalendarMode,
+): void {
+  const txDate = getEffectiveTransactionDate(tx);
+  const key = txDate ? formatDateKey(txDate) : "unknown";
+  let group = groupsByKey.get(key);
+  if (!group) {
+    group = {
+      label: txDate ? formatDateHeaderLabel(txDate, calendarMode) : "Unknown date",
+      items: [],
+    };
+    groupsByKey.set(key, group);
+  }
+  group.items.push(tx);
+}
+
 export function groupTransactionsByDate(
   transactions: readonly Transaction[],
   calendarMode: AppCalendarMode = "gc",
@@ -133,17 +161,7 @@ export function groupTransactionsByDate(
   >();
 
   for (const tx of transactions) {
-    const txDate = getEffectiveTransactionDate(tx) ?? new Date(tx.captured_at);
-    const key = formatDateKey(txDate);
-    let group = groupsByKey.get(key);
-    if (!group) {
-      group = {
-        label: formatDateHeaderLabel(txDate, calendarMode),
-        items: [],
-      };
-      groupsByKey.set(key, group);
-    }
-    group.items.push(tx);
+    appendTransactionToDateGroup(groupsByKey, tx, calendarMode);
   }
 
   return Array.from(groupsByKey.entries()).map(([dateKey, group]) => ({
@@ -151,6 +169,41 @@ export function groupTransactionsByDate(
     label: group.label,
     items: group.items,
   }));
+}
+
+export type LedgerListRow =
+  | {
+      readonly kind: "header";
+      readonly key: string;
+      readonly dateKey: string;
+      readonly label: string;
+    }
+  | {
+      readonly kind: "transaction";
+      readonly key: string;
+      readonly transaction: Transaction;
+    };
+
+export function flattenDateGroupsForList(
+  dateGroups: readonly TransactionDateGroup[],
+): LedgerListRow[] {
+  const rows: LedgerListRow[] = [];
+  for (const group of dateGroups) {
+    rows.push({
+      kind: "header",
+      key: `hdr:${group.dateKey}`,
+      dateKey: group.dateKey,
+      label: group.label,
+    });
+    for (const tx of group.items) {
+      rows.push({
+        kind: "transaction",
+        key: `tx:${tx.id}`,
+        transaction: tx,
+      });
+    }
+  }
+  return rows;
 }
 
 export function getTransactionCounterparty(tx: Transaction): string {
@@ -212,6 +265,7 @@ export function computeAccountTransactionsSnapshot(
   filter: AccountTransactionsFilter,
   bankAccounts: readonly Account[] = [account],
   calendarMode: AppCalendarMode = "gc",
+  selfTransferContext: SelfTransferContext = {},
 ): AccountTransactionsSnapshot {
   const normalizedSearch = filter.searchTerm.trim().toLowerCase();
   const selectedCategorySet = new Set(filter.categoryIds);
@@ -263,21 +317,11 @@ export function computeAccountTransactionsSnapshot(
   >();
 
   for (const tx of sorted) {
-    const isSelfTransfer = tx.flow_type === "INTERNAL_TRANSFER";
+    const isSelfTransfer = isSelfTransferTransaction(tx, selfTransferContext);
     totalIncome += transactionIncomeAmount(tx, { isSelfTransfer });
     totalExpenses += transactionExpenseAmount(tx, { isSelfTransfer });
 
-    const txDate = getEffectiveTransactionDate(tx) ?? new Date(tx.captured_at);
-    const key = formatDateKey(txDate);
-    let group = groupsByKey.get(key);
-    if (!group) {
-      group = {
-        label: formatDateHeaderLabel(txDate, calendarMode),
-        items: [],
-      };
-      groupsByKey.set(key, group);
-    }
-    group.items.push(tx);
+    appendTransactionToDateGroup(groupsByKey, tx, calendarMode);
   }
 
   const dateGroups: TransactionDateGroup[] = Array.from(

@@ -5,7 +5,6 @@ import { DEFAULT_PREAUTH_BUSINESS_ID } from "../../models/business";
 import {
   automaticOwnerAssignment,
   createTransaction,
-  defaultOwnerAssignment,
 } from "../../models/transaction";
 import {
   accountHolderNameFromGreeting,
@@ -13,6 +12,7 @@ import {
   accountNumbersMatch,
   canonicalAccountHolderName,
   canonicalAccountNumber,
+  classifyUnmatchedBankSms,
   hasUnmatchedSpecificAccountGreeting,
   registeredAccountNumbersMatch,
   resolveAccountOwnership,
@@ -267,7 +267,7 @@ describe("account_identity (Totals parity)", () => {
     expect(tbSimMatch?.account.id).toBe(tbAcc2.id);
     expect(tbSimMatch?.assignmentSource).toBe(automaticOwnerAssignment);
 
-    // Generic SMS with no number and no matching SIM falls back to single is_default
+    // ADR 0007: Generic SMS with no number and no matching SIM does NOT silently fall back to is_default
     const defaultMatch = resolveSmsOwnershipWithSource({
       bank: cbe,
       accounts: [accPrimary, accSecondary],
@@ -275,8 +275,36 @@ describe("account_identity (Totals parity)", () => {
       parsedAccountNumber: null,
       sourceSubscriptionId: null,
     });
-    expect(defaultMatch?.account.id).toBe(accPrimary.id);
-    expect(defaultMatch?.assignmentSource).toBe(defaultOwnerAssignment);
+    expect(defaultMatch).toBeNull();
+
+    expect(
+      classifyUnmatchedBankSms({
+        bank: cbe,
+        accounts: [accPrimary, accSecondary],
+        messageBody: "Dear Customer, your account has been credited ETB 200.",
+        parsedAccountNumber: null,
+      }),
+    ).toBe("missing_account_number");
+
+    expect(
+      classifyUnmatchedBankSms({
+        bank: cbe,
+        accounts: [accPrimary, accSecondary],
+        messageBody:
+          "Dear Carter Abrha Alemayoh You have received(Test) ETB 2,500.00 from account 1***8132 (Petros Abrha Alemayoh) to your account. Your current balance is ETB2,695.27. Thanks for Banking with CBE. https://mbreciept.cbe.com.et/v2-hfHCxzIrFFkAajkLwhw23",
+        parsedAccountNumber: null,
+      }),
+    ).toBe("missing_account_number");
+
+    expect(
+      classifyUnmatchedBankSms({
+        bank: cbe,
+        accounts: [accPrimary, accSecondary],
+        messageBody:
+          "Dear Customer, your Account 1****9999 has been credited ETB 200.",
+        parsedAccountNumber: "1****9999",
+      }),
+    ).toBe("explicit_mismatch");
   });
 
   it("resolves transaction ownership via owner_account_number or SIM fallback", () => {

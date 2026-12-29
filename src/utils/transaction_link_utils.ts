@@ -26,11 +26,13 @@ export function normalizeHttpUrl(rawUrl?: string | null): string | null {
   if (!trimmed) return null;
 
   const cleaned = trimmed.replace(TRAILING_PUNCTUATION_REGEX, "");
-  if (!URL.canParse(cleaned)) {
+  let url: URL;
+  try {
+    url = new URL(cleaned);
+  } catch {
     return null;
   }
 
-  const url = new URL(cleaned);
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return null;
   }

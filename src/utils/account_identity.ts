@@ -10,7 +10,6 @@ import { type Bank, createBank } from "../models/bank";
 import {
   type Transaction,
   automaticOwnerAssignment,
-  defaultOwnerAssignment,
 } from "../models/transaction";
 
 export const BANK_OWNERSHIP_BY_ID = new Map<
@@ -33,10 +32,12 @@ export const BANK_OWNERSHIP_BY_ID = new Map<
 
 export interface ResolvedSmsOwnership {
   readonly account: Account;
-  readonly assignmentSource:
-    | typeof automaticOwnerAssignment
-    | typeof defaultOwnerAssignment;
+  readonly assignmentSource: typeof automaticOwnerAssignment;
 }
+
+export type UnmatchedBankSmsKind =
+  | "explicit_mismatch"
+  | "missing_account_number";
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -425,17 +426,8 @@ export function resolveSmsOwnershipWithSource({
     return null;
   }
 
-  if (greetingOwner != null) {
-    const owner = resolveAccountOwnership({
-      bank,
-      accounts: bankAccounts,
-      parsedAccountHolderName: greetingOwner,
-    });
-    return owner != null
-      ? { account: owner, assignmentSource: automaticOwnerAssignment }
-      : null;
-  }
-
+  // Explicit account numbers in the SMS body are authoritative and must not be
+  // overridden by a matching greeting name or SIM subscription.
   const contextualNumbers = ownerAccountNumbersFromMessage(messageBody);
   if (contextualNumbers.length > 0) {
     const contextualMatches = bankAccounts.filter((account) =>
@@ -452,12 +444,38 @@ export function resolveSmsOwnershipWithSource({
     return null;
   }
 
+  const hasExplicitParsedAccountNumber =
+    bank.sim_based !== true &&
+    canonicalAccountNumber(bank, parsedAccountNumber) != null;
+  if (hasExplicitParsedAccountNumber) {
+    const numberMatches = bankAccounts.filter((account) =>
+      accountMatchesNumber(bank, account, parsedAccountNumber!.trim()),
+    );
+    if (numberMatches.length === 1) {
+      return {
+        account: numberMatches[0]!,
+        assignmentSource: automaticOwnerAssignment,
+      };
+    }
+    return null;
+  }
+
+  if (greetingOwner != null) {
+    const owner = resolveAccountOwnership({
+      bank,
+      accounts: bankAccounts,
+      parsedAccountHolderName: greetingOwner,
+    });
+    return owner != null
+      ? { account: owner, assignmentSource: automaticOwnerAssignment }
+      : null;
+  }
+
   const resolved = resolveAccountOwnership({
     bank,
     accounts: bankAccounts,
-    parsedAccountNumber:
-      bank.sim_based === true ? null : (parsedAccountNumber ?? null),
-    parsedAccountHolderName: greetingOwner,
+    parsedAccountNumber: null,
+    parsedAccountHolderName: null,
     sourceSubscriptionId: sourceSubscriptionId ?? null,
   });
   if (resolved != null) {
@@ -467,15 +485,36 @@ export function resolveSmsOwnershipWithSource({
     };
   }
 
-  const defaultAccounts = bankAccounts.filter((account) => account.is_default);
-  if (defaultAccounts.length === 1) {
-    return {
-      account: defaultAccounts[0]!,
-      assignmentSource: defaultOwnerAssignment,
-    };
+  return null;
+}
+
+/**
+ * Classifies an unmatched Bank SMS (`resolveSmsOwnershipWithSource(...) === null`)
+ * into an explicit account-number/owner mismatch (drop) vs. missing account number
+ * (hold locally for Owner confirmation).
+ */
+export function classifyUnmatchedBankSms({
+  bank,
+  messageBody,
+  parsedAccountNumber,
+}: {
+  bank: Pick<Bank, "id" | "sim_based" | "uniform_masking" | "mask_pattern">;
+  accounts?: readonly Account[];
+  messageBody: string;
+  parsedAccountNumber?: string | null;
+}): UnmatchedBankSmsKind {
+  if (ownerAccountNumbersFromMessage(messageBody).length > 0) {
+    return "explicit_mismatch";
   }
 
-  return null;
+  if (
+    bank.sim_based !== true &&
+    canonicalAccountNumber(bank, parsedAccountNumber) != null
+  ) {
+    return "explicit_mismatch";
+  }
+
+  return "missing_account_number";
 }
 
 export function resolveSmsOwnership(params: {

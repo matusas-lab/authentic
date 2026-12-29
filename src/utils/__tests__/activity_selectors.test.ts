@@ -2,9 +2,10 @@ import { createAccount } from "@/models/account";
 import { createTransaction } from "@/models/transaction";
 import { UNCATEGORIZED_FILTER_ID } from "@/utils/account_detail_selectors";
 import {
+  DEFAULT_ACTIVITY_FILTER,
+  buildVisiblePageNumbers,
   computeActivityLedgerSnapshot,
   countActiveActivityFilters,
-  DEFAULT_ACTIVITY_FILTER,
 } from "@/utils/activity_selectors";
 import { formatCalendarDate } from "@/utils/date_formatter";
 
@@ -205,5 +206,27 @@ describe("activity_selectors", () => {
       "ec",
     );
     expect(ecSnap.dateGroups[0]?.label).toBe(formatCalendarDate(txDate, "ec"));
+  });
+
+  it("caps pagination tokens cleanly with ellipsis so wide page counts never overflow", () => {
+    expect(buildVisiblePageNumbers(1, 3)).toEqual([1, 2, 3]);
+    expect(buildVisiblePageNumbers(1, 50)).toEqual([1, 2, 3, 4, "ellipsis", 50]);
+    expect(buildVisiblePageNumbers(25, 50)).toEqual([
+      1,
+      "ellipsis",
+      24,
+      25,
+      26,
+      "ellipsis",
+      50,
+    ]);
+    expect(buildVisiblePageNumbers(50, 50)).toEqual([
+      1,
+      "ellipsis",
+      47,
+      48,
+      49,
+      50,
+    ]);
   });
 });

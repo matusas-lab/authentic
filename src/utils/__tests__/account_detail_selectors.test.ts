@@ -16,6 +16,7 @@ import {
 } from "@/repositories/transaction_repository";
 import {
   computeAccountTransactionsSnapshot,
+  flattenDateGroupsForList,
   formatDateHeaderLabel,
   groupTransactionsByDate,
 } from "@/utils/account_detail_selectors";
@@ -397,5 +398,64 @@ describe("M2-05 AccountDetail selectors, categories & transaction mutations", ()
     expect(snap.count).toBe(4);
     expect(snap.totalIncome).toBe(800);
     expect(snap.totalExpenses).toBe(317.25);
+  });
+
+  it("groups transactions with invalid timestamps under Unknown date without NaN keys", () => {
+    const account = createAccount({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+      bank_id: 1,
+      account_number_masked: "1***4623",
+      account_match_key: "1000181714623",
+      account_holder_name: "Test Owner",
+    });
+
+    const corruptTx = createTransaction({
+      business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+      branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+      bank_id: 1,
+      account_id: account.id,
+      type: "DEBIT",
+      amount: 50,
+      transaction_at: null,
+      sms_received_at: null,
+      captured_at: "corrupt-timestamp",
+      source_fingerprint: "fp-corrupt-date",
+    });
+
+    const groups = groupTransactionsByDate([corruptTx], "ec");
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.dateKey).toBe("unknown");
+    expect(groups[0]!.label).toBe("Unknown date");
+
+    const snap = computeAccountTransactionsSnapshot(
+      [corruptTx],
+      account,
+      {
+        typeFilter: "ALL",
+        searchTerm: "",
+        categoryIds: [],
+        startDate: null,
+        endDate: null,
+      },
+      [account],
+      "ec",
+    );
+    expect(snap.dateGroups).toHaveLength(1);
+    expect(snap.dateGroups[0]!.dateKey).toBe("unknown");
+
+    const rows = flattenDateGroupsForList(snap.dateGroups);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toEqual({
+      kind: "header",
+      key: "hdr:unknown",
+      dateKey: "unknown",
+      label: "Unknown date",
+    });
+    expect(rows[1]).toEqual({
+      kind: "transaction",
+      key: `tx:${corruptTx.id}`,
+      transaction: corruptTx,
+    });
   });
 });

@@ -1,5 +1,5 @@
-import { z } from "zod";
 import { parseIsoDateString } from "@/utils/date_formatter";
+import { z } from "zod";
 
 export const REPARSE_START_DATE_PRESETS = [
   "all",
@@ -9,7 +9,8 @@ export const REPARSE_START_DATE_PRESETS = [
   "custom",
 ] as const;
 
-export type ReparseStartDatePreset = (typeof REPARSE_START_DATE_PRESETS)[number];
+export type ReparseStartDatePreset =
+  (typeof REPARSE_START_DATE_PRESETS)[number];
 
 export const OTHER_TRANSACTIONS_KEY = "__other_transactions__";
 
@@ -47,8 +48,8 @@ export function resolveReparseStartDate(
     return parseIsoDateString(customStartDate);
   }
   const days = preset === "7d" ? 7 : preset === "30d" ? 30 : 90;
-  const result = new Date(now);
-  result.setDate(result.getDate() - days);
-  result.setHours(0, 0, 0, 0);
-  return result;
+  const outcome = new Date(now);
+  outcome.setDate(outcome.getDate() - days);
+  outcome.setHours(0, 0, 0, 0);
+  return outcome;
 }

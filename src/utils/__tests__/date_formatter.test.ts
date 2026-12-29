@@ -1,6 +1,8 @@
 import {
   formatCalendarDate,
   formatCalendarDateTime,
+  formatIsoDateString,
+  formatTimeHHMM,
   toEthiopianDateParts,
   toGregorianDateParts,
 } from "../date_formatter";
@@ -53,5 +55,16 @@ describe("date_formatter (kenat GC/EC)", () => {
   it("returns Unknown for null date in formatCalendarDateTime", () => {
     expect(formatCalendarDateTime(null, "gc")).toBe("Unknown");
     expect(formatCalendarDateTime(null, "ec")).toBe("Unknown");
+  });
+
+  it("guards Invalid Date inputs without crashing Kenat or formatting helpers", () => {
+    const invalidDate = new Date("not-a-valid-date");
+    expect(formatCalendarDate(invalidDate, "gc")).toBe("Unknown");
+    expect(formatCalendarDate(invalidDate, "ec")).toBe("Unknown");
+    expect(formatCalendarDateTime(invalidDate, "gc")).toBe("Unknown");
+    expect(formatCalendarDateTime(invalidDate, "ec")).toBe("Unknown");
+    expect(formatTimeHHMM(invalidDate)).toBe("");
+    expect(formatIsoDateString(invalidDate)).toBe("");
+    expect(() => toEthiopianDateParts(invalidDate)).toThrow(RangeError);
   });
 });
