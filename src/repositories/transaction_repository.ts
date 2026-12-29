@@ -1,7 +1,12 @@
 import { batch } from "@legendapp/state";
 import { nowIsoString } from "../models/_id";
-import type { Transaction } from "../models/transaction";
+import {
+  type Transaction,
+  normalizeCategoryIds,
+  resolvePrimaryCategoryId,
+} from "../models/transaction";
 import { transactionProvider$ } from "../providers/transaction_provider";
+import { deleteTransactionSourceSms } from "./transaction_source_sms_repository";
 
 export function getAllTransactions(businessId?: string): Transaction[] {
   const all = Object.values(transactionProvider$.byId.peek());
@@ -68,7 +73,7 @@ export function upsertTransactions(txs: readonly Transaction[]): void {
 }
 
 export function deleteTransaction(id: string): void {
-  transactionProvider$.byId[id].delete();
+  deleteTransactionsByIds([id]);
 }
 
 export function deleteTransactionsByIds(ids: Iterable<string>): number {
@@ -82,7 +87,11 @@ export function deleteTransactionsByIds(ids: Iterable<string>): number {
   let deleted = 0;
   batch(() => {
     for (const id of targets) {
-      if (transactionProvider$.byId[id].peek()) {
+      const existing = transactionProvider$.byId[id].peek();
+      if (existing) {
+        if (existing.reference) {
+          deleteTransactionSourceSms(existing.reference);
+        }
         transactionProvider$.byId[id].delete();
         deleted += 1;
       }
@@ -94,14 +103,31 @@ export function deleteTransactionsByIds(ids: Iterable<string>): number {
 export function setTransactionCategory(params: {
   transactionId: string;
   categoryId: string | null;
+  categoryIds?: readonly string[] | null;
 }): Transaction | null {
   const existing = transactionProvider$.byId[params.transactionId].peek();
   if (!existing) return null;
 
+  const rawIds =
+    params.categoryIds !== undefined
+      ? params.categoryIds
+      : params.categoryId
+        ? [params.categoryId]
+        : [];
+  const normalizedIds =
+    normalizeCategoryIds({
+      ids: rawIds,
+      primaryCategoryId: params.categoryId,
+    }) ?? [];
+  const primaryId = resolvePrimaryCategoryId({
+    categoryId: params.categoryId,
+    categoryIds: normalizedIds,
+  });
+
   const updated: Transaction = {
     ...existing,
-    category_id: params.categoryId,
-    category_ids: params.categoryId ? [params.categoryId] : null,
+    category_id: primaryId,
+    category_ids: normalizedIds.length > 0 ? normalizedIds : null,
     updated_at: nowIsoString(),
   };
   transactionProvider$.byId[params.transactionId].set(updated);
@@ -136,17 +162,14 @@ export function deleteTransactionsByReferences(
   }
   if (targets.size === 0) return 0;
 
-  let deleted = 0;
-  batch(() => {
-    for (const tx of Object.values(transactionProvider$.byId.peek())) {
-      if (businessId && tx.business_id !== businessId) continue;
-      if (tx.reference && targets.has(tx.reference.trim())) {
-        transactionProvider$.byId[tx.id].delete();
-        deleted += 1;
-      }
+  const matchingIds: string[] = [];
+  for (const tx of Object.values(transactionProvider$.byId.peek())) {
+    if (businessId && tx.business_id !== businessId) continue;
+    if (tx.reference && targets.has(tx.reference.trim())) {
+      matchingIds.push(tx.id);
     }
-  });
-  return deleted;
+  }
+  return deleteTransactionsByIds(matchingIds);
 }
 
 export function clearTransactions(): void {

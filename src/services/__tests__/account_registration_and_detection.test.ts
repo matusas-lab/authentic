@@ -1,16 +1,16 @@
-import { addAccountFormSchema } from "@/models/account_form";
 import { createAccount } from "@/models/account";
+import { addAccountFormSchema } from "@/models/account_form";
 import { accountProvider$ } from "@/providers/account_provider";
 import { transactionList$ } from "@/providers/transaction_provider";
 import { clearAccounts, saveAccount } from "@/repositories/account_repository";
 import { clearFailedParses } from "@/repositories/failed_parse_repository";
 import { clearTransactions } from "@/repositories/transaction_repository";
 import { clearTransactionSourceSms } from "@/repositories/transaction_source_sms_repository";
+import { registerAccount } from "../account_registration_service";
 import {
   clearDetectedBanksCache,
   detectUnregisteredBanks,
 } from "../bank_detection_service";
-import { registerAccount } from "../account_registration_service";
 
 describe("M2-02 Services: Bank Detection, Account Registration & Form Schema", () => {
   beforeEach(() => {
@@ -23,33 +23,33 @@ describe("M2-02 Services: Bank Detection, Account Registration & Form Schema", (
 
   describe("addAccountFormSchema", () => {
     it("rejects blank accountNumber and accountHolderName", () => {
-      const result = addAccountFormSchema.safeParse({
+      const outcome = addAccountFormSchema.safeParse({
         bankId: 1,
         accountNumber: "   ",
         accountHolderName: "",
         syncPreviousSms: true,
       });
 
-      expect(result.success).toBe(false);
-      if (!result.success) {
-        const paths = result.error.issues.map((i) => i.path[0]);
+      expect(outcome.success).toBe(false);
+      if (!outcome.success) {
+        const paths = outcome.error.issues.map((i) => i.path[0]);
         expect(paths).toContain("accountNumber");
         expect(paths).toContain("accountHolderName");
       }
     });
 
     it("accepts valid form inputs and trims whitespace", () => {
-      const result = addAccountFormSchema.safeParse({
+      const outcome = addAccountFormSchema.safeParse({
         bankId: 1,
         accountNumber: " 1000181714623 ",
         accountHolderName: " Matusala Abrha ",
         syncPreviousSms: true,
       });
 
-      expect(result.success).toBe(true);
-      if (result.success) {
-        expect(result.data.accountNumber).toBe("1000181714623");
-        expect(result.data.accountHolderName).toBe("Matusala Abrha");
+      expect(outcome.success).toBe(true);
+      if (outcome.success) {
+        expect(outcome.data.accountNumber).toBe("1000181714623");
+        expect(outcome.data.accountHolderName).toBe("Matusala Abrha");
       }
     });
   });
@@ -95,11 +95,14 @@ describe("M2-02 Services: Bank Detection, Account Registration & Form Schema", (
         },
       ]);
 
-      const detected = await detectUnregisteredBanks({
+      const outcome = await detectUnregisteredBanks({
         forceRefresh: true,
         ports: { inboxReader: fakeInboxReader },
       });
 
+      expect(outcome.permissionDenied).toBe(false);
+      expect(outcome.errorMessage).toBeNull();
+      const detected = outcome.detectedBanks;
       const bankIds = detected.map((d) => d.bank.id);
       expect(bankIds).not.toContain(1); // CBE already registered
       expect(bankIds).toContain(4); // Dashen
@@ -108,6 +111,40 @@ describe("M2-02 Services: Bank Detection, Account Registration & Form Schema", (
       const dashen = detected.find((d) => d.bank.id === 4)!;
       expect(dashen.messageCount).toBe(2);
       expect(dashen.accountHolderSuggestions).toContain("Feysel");
+    });
+
+    it("surfaces permissionDenied and errorMessage instead of masking inboxReader failures", async () => {
+      const deniedResult = await detectUnregisteredBanks({
+        forceRefresh: true,
+        ports: {
+          inboxReader: async () => {
+            const err = new Error("READ_SMS permission not granted");
+            (err as Error & { code?: string }).code =
+              "ERR_SMS_PERMISSION_DENIED";
+            throw err;
+          },
+        },
+      });
+
+      expect(deniedResult.detectedBanks).toEqual([]);
+      expect(deniedResult.permissionDenied).toBe(true);
+      expect(deniedResult.errorCode).toBe("PERMISSION_DENIED");
+      expect(deniedResult.errorMessage).toContain("SMS permission");
+
+      const queryErrResult = await detectUnregisteredBanks({
+        forceRefresh: true,
+        ports: {
+          inboxReader: async () => {
+            const err = new Error("SQLiteException: no such column: sub_id");
+            (err as Error & { code?: string }).code = "ERR_SMS_QUERY_FAILED";
+            throw err;
+          },
+        },
+      });
+
+      expect(queryErrResult.permissionDenied).toBe(false);
+      expect(queryErrResult.errorCode).toBe("QUERY_FAILED");
+      expect(queryErrResult.errorMessage).toContain("no such column: sub_id");
     });
   });
 

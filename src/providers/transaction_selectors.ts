@@ -2,9 +2,11 @@ import { computed } from "@legendapp/state";
 import { CASH_CONSTANTS } from "../constants/cash_constants";
 import type { Account } from "../models/account";
 import type { Transaction } from "../models/transaction";
+import { getCachedOrBundledBanksSync } from "../services/bank_config_service";
 import {
   includedAccountBalanceTotal,
   resolveDisplayedAccountBalance,
+  roundCurrencyAmount,
   transactionBalanceDelta,
 } from "../utils/account_balance_resolver";
 import {
@@ -13,11 +15,26 @@ import {
 } from "../utils/account_identity";
 import { getBankShortLabel } from "../utils/formatters";
 import {
+  type SelfTransferContext,
+  buildSelfTransferLabelByReference,
+  isSelfTransferTransaction,
+} from "../utils/self_transfer_utils";
+import {
   transactionExpenseAmount,
   transactionIncomeAmount,
 } from "../utils/transaction_amounts";
 import { accountList$ } from "./account_provider";
+import { categoryProvider$ } from "./category_provider";
 import { transactionList$ } from "./transaction_provider";
+
+export const selfTransferLabelByReference$ = computed<Record<string, string>>(
+  () =>
+    buildSelfTransferLabelByReference({
+      transactions: transactionList$.get(),
+      banks: getCachedOrBundledBanksSync(),
+      accounts: accountList$.get(),
+    }),
+);
 
 export interface TransactionTotals {
   readonly income: number;
@@ -69,6 +86,7 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 export function computeHomeDashboardMetrics(
   transactions: readonly Transaction[],
   now: Date = new Date(),
+  selfTransferContext: SelfTransferContext = {},
 ): HomeDashboardMetrics {
   const todayStartMs = startOfLocalDayMs(now);
   const tomorrowStartMs = todayStartMs + MS_PER_DAY;
@@ -95,7 +113,7 @@ export function computeHomeDashboardMetrics(
     const isWeek = dateOnlyMs >= weekStartMs && dateOnlyMs <= todayStartMs;
     const isLast30 = dateOnlyMs >= last30StartMs && dateOnlyMs <= todayStartMs;
 
-    const isSelfTransfer = tx.flow_type === "INTERNAL_TRANSFER";
+    const isSelfTransfer = isSelfTransferTransaction(tx, selfTransferContext);
     const cashIn = transactionIncomeAmount(tx, { isSelfTransfer });
     const cashOut = transactionExpenseAmount(tx, { isSelfTransfer });
 
@@ -138,7 +156,10 @@ export function computeHomeDashboardMetrics(
 }
 
 export const homeDashboardMetrics$ = computed<HomeDashboardMetrics>(() =>
-  computeHomeDashboardMetrics(transactionList$.get()),
+  computeHomeDashboardMetrics(transactionList$.get(), new Date(), {
+    selfTransferLabelByReference: selfTransferLabelByReference$.get(),
+    categoriesById: categoryProvider$.byId.get(),
+  }),
 );
 
 export interface BankSummary {
@@ -159,9 +180,82 @@ export interface AccountsOverviewSummary {
   readonly totalDebit: number;
 }
 
+function resolveBankAccountBalances(
+  bankId: number,
+  bankAccounts: readonly Account[],
+  bankTxs: readonly Transaction[],
+): {
+  isCashBank: boolean;
+  includedAccounts: Account[];
+  accountTxsById: Record<string, Transaction[]>;
+  resolvedBalances: Record<string, number>;
+  totalBalance: number;
+} {
+  const isCashBank = bankId === CASH_CONSTANTS.BANK_ID;
+  const bankInfo = BANK_OWNERSHIP_BY_ID.get(bankId) ?? null;
+  const includedAccounts = bankAccounts.filter(
+    (account) => account.include_in_totals && !account.is_dormant,
+  );
+  const accountTxsById: Record<string, Transaction[]> = {};
+  const resolvedBalances: Record<string, number> = {};
+
+  for (const account of bankAccounts) {
+    const accountTxs = bankTxs.filter(
+      (tx) =>
+        tx.account_id === account.id ||
+        (bankInfo != null &&
+          transactionBelongsToAccount({
+            transaction: tx,
+            account,
+            bank: bankInfo,
+            accounts: bankAccounts,
+          })),
+    );
+    accountTxsById[account.id] = accountTxs;
+    const cashBalanceDelta = accountTxs.reduce(
+      (sum, tx) => sum + transactionBalanceDelta(tx),
+      0,
+    );
+    resolvedBalances[account.id] = resolveDisplayedAccountBalance({
+      account,
+      accountTransactions: accountTxs,
+      bankAccountCount: bankAccounts.length,
+      cashBalanceDelta,
+      isCashAccount: isCashBank,
+    });
+  }
+
+  // Totals parity (`transaction_provider.dart`): for Cash bank, add bank-level
+  // cashBalance to includedAccountBalanceTotal(includedAccounts) when non-empty.
+  const cashBankBalance = bankTxs.reduce(
+    (sum, tx) => sum + transactionBalanceDelta(tx),
+    0,
+  );
+  const totalBalance = isCashBank
+    ? includedAccounts.length === 0
+      ? 0
+      : roundCurrencyAmount(
+          includedAccountBalanceTotal({ accounts: includedAccounts }) +
+            cashBankBalance,
+        )
+    : includedAccountBalanceTotal({
+        accounts: includedAccounts,
+        resolvedBalances,
+      });
+
+  return {
+    isCashBank,
+    includedAccounts,
+    accountTxsById,
+    resolvedBalances,
+    totalBalance,
+  };
+}
+
 export function computeBankSummaries(
   accounts: readonly Account[],
   transactions: readonly Transaction[],
+  selfTransferContext: SelfTransferContext = {},
 ): BankSummary[] {
   const grouped = new Map<number, Account[]>();
   for (const account of accounts) {
@@ -173,48 +267,17 @@ export function computeBankSummaries(
   const summaries: BankSummary[] = [];
 
   for (const [bankId, bankAccounts] of grouped.entries()) {
-    const isCashBank = bankId === CASH_CONSTANTS.BANK_ID;
-    const bankInfo = BANK_OWNERSHIP_BY_ID.get(bankId) ?? null;
     const bankTxs = transactions.filter((tx) => tx.bank_id === bankId);
-    const includedAccounts = bankAccounts.filter(
-      (account) => account.include_in_totals && !account.is_dormant,
+    const { includedAccounts, totalBalance } = resolveBankAccountBalances(
+      bankId,
+      bankAccounts,
+      bankTxs,
     );
-
-    const resolvedBalances: Record<string, number> = {};
-    for (const account of bankAccounts) {
-      const accountTxs = bankTxs.filter(
-        (tx) =>
-          tx.account_id === account.id ||
-          (bankInfo != null &&
-            transactionBelongsToAccount({
-              transaction: tx,
-              account,
-              bank: bankInfo,
-              accounts: bankAccounts,
-            })),
-      );
-      const cashBalanceDelta = accountTxs.reduce(
-        (sum, tx) => sum + transactionBalanceDelta(tx),
-        0,
-      );
-      resolvedBalances[account.id] = resolveDisplayedAccountBalance({
-        account,
-        accountTransactions: accountTxs,
-        bankAccountCount: bankAccounts.length,
-        cashBalanceDelta,
-        isCashAccount: isCashBank,
-      });
-    }
-
-    const totalBalance = includedAccountBalanceTotal({
-      accounts: bankAccounts,
-      resolvedBalances,
-    });
 
     let totalCredit = 0;
     let totalDebit = 0;
     for (const tx of bankTxs) {
-      const isSelfTransfer = tx.flow_type === "INTERNAL_TRANSFER";
+      const isSelfTransfer = isSelfTransferTransaction(tx, selfTransferContext);
       totalCredit += transactionIncomeAmount(tx, { isSelfTransfer });
       totalDebit += transactionExpenseAmount(tx, { isSelfTransfer });
     }
@@ -223,8 +286,8 @@ export function computeBankSummaries(
       bankId,
       accountCount: bankAccounts.length,
       totalBalance,
-      totalCredit,
-      totalDebit,
+      totalCredit: roundCurrencyAmount(totalCredit),
+      totalDebit: roundCurrencyAmount(totalDebit),
       hasAccountsIncludedInTotalBalance: includedAccounts.length > 0,
     });
   }
@@ -244,16 +307,16 @@ export function computeAccountsOverviewSummary(
   accounts: readonly Account[],
   transactions: readonly Transaction[],
 ): AccountsOverviewSummary {
-  const totalBalance = bankSummaries
-    .filter((bank) => bank.bankId !== CASH_CONSTANTS.BANK_ID)
-    .reduce((sum, bank) => sum + bank.totalBalance, 0);
-  const totalCredit = bankSummaries.reduce(
-    (sum, bank) => sum + bank.totalCredit,
-    0,
+  const totalBalance = roundCurrencyAmount(
+    bankSummaries
+      .filter((bank) => bank.bankId !== CASH_CONSTANTS.BANK_ID)
+      .reduce((sum, bank) => sum + bank.totalBalance, 0),
   );
-  const totalDebit = bankSummaries.reduce(
-    (sum, bank) => sum + bank.totalDebit,
-    0,
+  const totalCredit = roundCurrencyAmount(
+    bankSummaries.reduce((sum, bank) => sum + bank.totalCredit, 0),
+  );
+  const totalDebit = roundCurrencyAmount(
+    bankSummaries.reduce((sum, bank) => sum + bank.totalDebit, 0),
   );
 
   return {
@@ -291,55 +354,34 @@ export function computeBankDetailSnapshot(
   bankId: number,
   accounts: readonly Account[],
   transactions: readonly Transaction[],
+  selfTransferContext: SelfTransferContext = {},
 ): BankDetailSnapshot {
-  const isCash = bankId === CASH_CONSTANTS.BANK_ID;
-  const bankInfo = BANK_OWNERSHIP_BY_ID.get(bankId) ?? null;
   const bankAccounts = accounts.filter((a) => a.bank_id === bankId);
   const bankTxs = transactions.filter((tx) => tx.bank_id === bankId);
 
+  const { isCashBank: isCash, accountTxsById, resolvedBalances, totalBalance } =
+    resolveBankAccountBalances(bankId, bankAccounts, bankTxs);
+
   const matchedTxIds = new Set<string>();
-  const resolvedBalances: Record<string, number> = {};
   const accountDetails: AccountDetailSummary[] = [];
 
   for (const account of bankAccounts) {
-    const accountTxs = bankTxs.filter(
-      (tx) =>
-        tx.account_id === account.id ||
-        (bankInfo != null &&
-          transactionBelongsToAccount({
-            transaction: tx,
-            account,
-            bank: bankInfo,
-            accounts: bankAccounts,
-          })),
-    );
-
+    const accountTxs = accountTxsById[account.id] ?? [];
     let totalCredit = 0;
     let totalDebit = 0;
-    let cashBalanceDelta = 0;
     for (const tx of accountTxs) {
-      const isSelfTransfer = tx.flow_type === "INTERNAL_TRANSFER";
+      const isSelfTransfer = isSelfTransferTransaction(tx, selfTransferContext);
       matchedTxIds.add(tx.id);
-      cashBalanceDelta += transactionBalanceDelta(tx);
       totalCredit += transactionIncomeAmount(tx, { isSelfTransfer });
       totalDebit += transactionExpenseAmount(tx, { isSelfTransfer });
     }
 
-    const displayedBalance = resolveDisplayedAccountBalance({
-      account,
-      accountTransactions: accountTxs,
-      bankAccountCount: bankAccounts.length,
-      cashBalanceDelta,
-      isCashAccount: isCash,
-    });
-    resolvedBalances[account.id] = displayedBalance;
-
     accountDetails.push({
       account,
-      displayedBalance,
+      displayedBalance: resolvedBalances[account.id] ?? account.balance ?? 0,
       transactionCount: accountTxs.length,
-      totalCredit,
-      totalDebit,
+      totalCredit: roundCurrencyAmount(totalCredit),
+      totalDebit: roundCurrencyAmount(totalDebit),
       isCash,
     });
   }
@@ -351,7 +393,7 @@ export function computeBankDetailSnapshot(
   let unmatchedCredit = 0;
   let unmatchedDebit = 0;
   for (const tx of unmatchedTransactions) {
-    const isSelfTransfer = tx.flow_type === "INTERNAL_TRANSFER";
+    const isSelfTransfer = isSelfTransferTransaction(tx, selfTransferContext);
     unmatchedCredit += transactionIncomeAmount(tx, { isSelfTransfer });
     unmatchedDebit += transactionExpenseAmount(tx, { isSelfTransfer });
   }
@@ -359,31 +401,29 @@ export function computeBankDetailSnapshot(
   let bankCredit = 0;
   let bankDebit = 0;
   for (const tx of bankTxs) {
-    const isSelfTransfer = tx.flow_type === "INTERNAL_TRANSFER";
+    const isSelfTransfer = isSelfTransferTransaction(tx, selfTransferContext);
     bankCredit += transactionIncomeAmount(tx, { isSelfTransfer });
     bankDebit += transactionExpenseAmount(tx, { isSelfTransfer });
   }
-
-  const totalBalance = includedAccountBalanceTotal({
-    accounts: bankAccounts,
-    resolvedBalances,
-  });
 
   return {
     bankId,
     isCash,
     totalBalance,
-    totalCredit: bankCredit,
-    totalDebit: bankDebit,
+    totalCredit: roundCurrencyAmount(bankCredit),
+    totalDebit: roundCurrencyAmount(bankDebit),
     accounts: accountDetails,
     unmatchedTransactions,
-    unmatchedCredit,
-    unmatchedDebit,
+    unmatchedCredit: roundCurrencyAmount(unmatchedCredit),
+    unmatchedDebit: roundCurrencyAmount(unmatchedDebit),
   };
 }
 
 export const bankSummaries$ = computed<BankSummary[]>(() =>
-  computeBankSummaries(accountList$.get(), transactionList$.get()),
+  computeBankSummaries(accountList$.get(), transactionList$.get(), {
+    selfTransferLabelByReference: selfTransferLabelByReference$.get(),
+    categoriesById: categoryProvider$.byId.get(),
+  }),
 );
 
 export const bankDetailByBankId$ = computed<Record<number, BankDetailSnapshot>>(
@@ -391,15 +431,20 @@ export const bankDetailByBankId$ = computed<Record<number, BankDetailSnapshot>>(
     const accounts = accountList$.get();
     const transactions = transactionList$.get();
     const summaries = bankSummaries$.get();
-    const result: Record<number, BankDetailSnapshot> = {};
+    const selfTransferContext: SelfTransferContext = {
+      selfTransferLabelByReference: selfTransferLabelByReference$.get(),
+      categoriesById: categoryProvider$.byId.get(),
+    };
+    const outcome: Record<number, BankDetailSnapshot> = {};
     for (const summary of summaries) {
-      result[summary.bankId] = computeBankDetailSnapshot(
+      outcome[summary.bankId] = computeBankDetailSnapshot(
         summary.bankId,
         accounts,
         transactions,
+        selfTransferContext,
       );
     }
-    return result;
+    return outcome;
   },
 );
 

@@ -1,9 +1,12 @@
 import { mapPersistences } from "@legendapp/state/persist";
 import { type SmsMessage } from "../../../modules/sms-reader";
-import { CASH_CONSTANTS, buildAtmReference } from "../../constants/cash_constants";
+import {
+  CASH_CONSTANTS,
+  buildAtmReference,
+} from "../../constants/cash_constants";
 import { createAccount } from "../../models/account";
-import { DEFAULT_PREAUTH_BUSINESS_ID } from "../../models/business";
 import { DEFAULT_PREAUTH_MAIN_BRANCH_ID } from "../../models/branch";
+import { DEFAULT_PREAUTH_BUSINESS_ID } from "../../models/business";
 import type { SmsPattern } from "../../models/sms_pattern";
 import { createTransaction } from "../../models/transaction";
 import { autoCategoryRuleProvider$ } from "../../providers/auto_category_rule_provider";
@@ -24,8 +27,8 @@ import {
   ObservablePersistMMKVv4,
   configureMmkvFactory,
   createInMemoryMmkvStorage,
-  type MmkvStorageLike,
   resetMmkvFactory,
+  type MmkvStorageLike,
 } from "../../repositories/mmkv_persistence";
 import {
   clearTransactions,
@@ -34,11 +37,12 @@ import {
   upsertTransaction,
 } from "../../repositories/transaction_repository";
 import { clearTransactionSourceSms } from "../../repositories/transaction_source_sms_repository";
-import { getPatterns } from "../sms_config_services";
 import {
+  executeAccountReparseSelection,
   reparseAccountTransactions,
   reparseFailedParses,
 } from "../account_transaction_reparse_service";
+import { getPatterns } from "../sms_config_services";
 import {
   ParseStatus,
   processMessageInternal,
@@ -170,7 +174,7 @@ describe("account_transaction_reparse_service", () => {
       },
     ];
 
-    const result = await reparseAccountTransactions({
+    const outcome = await reparseAccountTransactions({
       bankId: 1,
       accountNumber: "1***4623",
       transactions: getAllTransactions(),
@@ -185,9 +189,9 @@ describe("account_transaction_reparse_service", () => {
       },
     });
 
-    expect(result.scannedMessages).toBe(2);
-    expect(result.parsedMessages).toBe(2);
-    expect(result.importedTransactions).toBe(2);
+    expect(outcome.scannedMessages).toBe(2);
+    expect(outcome.parsedMessages).toBe(2);
+    expect(outcome.importedTransactions).toBe(2);
     expect(getAllTransactions()).toHaveLength(2);
     expect(getAccountsForBank(1)[0]?.balance).toBe(3694.27);
   });
@@ -240,7 +244,7 @@ describe("account_transaction_reparse_service", () => {
       },
     ];
 
-    const result = await reparseAccountTransactions({
+    const outcome = await reparseAccountTransactions({
       bankId: 1,
       accountNumber: "1***4623",
       ports: {
@@ -248,7 +252,7 @@ describe("account_transaction_reparse_service", () => {
       },
     });
 
-    expect(result.removedDuplicateTransactions).toBe(1);
+    expect(outcome.removedDuplicateTransactions).toBe(1);
     expect(getTransactionByReference("FALLBACK_170000")).toBeNull();
     expect(getTransactionByReference("v2-hfHCxzIrFFkAajkLwkVD")).toBeTruthy();
     expect(getTransactionByReference("LEGIT_OUTSIDE_WINDOW")).toBeTruthy();
@@ -304,8 +308,7 @@ describe("account_transaction_reparse_service", () => {
 
     const cashRef = buildAtmReference("ATMREF123");
     const cashTxs = getAllTransactions().filter(
-      (tx) =>
-        tx.bank_id === CASH_CONSTANTS.BANK_ID && tx.reference === cashRef,
+      (tx) => tx.bank_id === CASH_CONSTANTS.BANK_ID && tx.reference === cashRef,
     );
     expect(cashTxs).toHaveLength(1);
     expect(cashTxs[0].amount).toBe(1000);
@@ -358,7 +361,7 @@ describe("account_transaction_reparse_service", () => {
       },
     ];
 
-    const result = await reparseAccountTransactions({
+    const outcome = await reparseAccountTransactions({
       bankId: 1,
       accountNumber: "1***4623",
       ports: {
@@ -369,7 +372,64 @@ describe("account_transaction_reparse_service", () => {
     expect(getTransactionByReference("TX_CHRONO_2")?.current_balance).toBe(
       1500,
     );
-    expect(result.updatedTransactions).toBeGreaterThanOrEqual(1);
+    expect(outcome.updatedTransactions).toBeGreaterThanOrEqual(1);
     expect(getAccountsForBank(1)[0]?.balance).toBe(2695.27);
+  });
+
+  it("returns permissionDenied and errorMessage cleanly when inboxReader fails instead of rejecting, and preserves all ports in executeAccountReparseSelection", async () => {
+    registerCbeAccount();
+    const account = getAccountsForBank(1)[0]!;
+
+    const denied = await reparseAccountTransactions({
+      bankId: 1,
+      accountNumber: "1***4623",
+      ports: {
+        inboxReader: async () => {
+          const err = new Error("READ_SMS permission not granted");
+          (err as Error & { code?: string }).code = "ERR_SMS_PERMISSION_DENIED";
+          throw err;
+        },
+      },
+    });
+    expect(denied.permissionDenied).toBe(true);
+    expect(denied.errorMessage).toContain("SMS permission");
+
+    const queryFailed = await reparseAccountTransactions({
+      bankId: 1,
+      accountNumber: "1***4623",
+      ports: {
+        inboxReader: async () => {
+          const err = new Error("CursorWindowAllocationException");
+          (err as Error & { code?: string }).code =
+            "ERR_SMS_CURSOR_READ_FAILED";
+          throw err;
+        },
+      },
+    });
+    expect(queryFailed.permissionDenied).toBe(false);
+    expect(queryFailed.errorMessage).toContain(
+      "CursorWindowAllocationException",
+    );
+
+    const customGetPatterns = jest.fn(async () => await getPatterns(false));
+    const selectionResult = await executeAccountReparseSelection({
+      bankId: 1,
+      accounts: [account],
+      values: {
+        selectedAccountKeys: [account.id],
+        startDatePreset: "all",
+        customStartDate: "",
+        refreshExistingTransactions: true,
+        importMissedTransactions: true,
+        applyAutoCategorization: false,
+      },
+      ports: {
+        inboxReader: async () => [],
+        config: { getPatterns: customGetPatterns },
+      },
+    });
+
+    expect(selectionResult).not.toBeNull();
+    expect(customGetPatterns).toHaveBeenCalled();
   });
 });

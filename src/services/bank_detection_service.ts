@@ -3,7 +3,9 @@ import {
   OrderBy,
   SmsColumn,
   type SmsMessage,
+  type SmsReadErrorCode,
   Sort,
+  classifySmsReadFailure,
   scanInboxSmsInBatches,
 } from "../../modules/sms-reader";
 import { CASH_CONSTANTS } from "../constants/cash_constants";
@@ -29,6 +31,14 @@ export interface DetectedBank {
   readonly messageCount: number;
   readonly lastMessageDate: string | null;
   readonly accountHolderSuggestions: readonly string[];
+}
+
+export interface BankDetectionResult {
+  readonly detectedBanks: DetectedBank[];
+  readonly permissionDenied: boolean;
+  readonly errorCode: SmsReadErrorCode | null;
+  readonly errorMessage: string | null;
+  readonly fromCache: boolean;
 }
 
 export interface BankDetectionPorts {
@@ -82,7 +92,9 @@ function isCacheFresh(nowMs: number): boolean {
   return age >= 0 && age <= CACHE_MAX_AGE_MS;
 }
 
-function readCachedDetectedBanks(banks: readonly Bank[]): DetectedBank[] | null {
+function readCachedDetectedBanks(
+  banks: readonly Bank[],
+): DetectedBank[] | null {
   const raw = getDetectionStorage().getString(CACHE_KEY);
   if (!raw) return null;
 
@@ -91,13 +103,13 @@ function readCachedDetectedBanks(banks: readonly Bank[]): DetectedBank[] | null 
     if (!Array.isArray(parsed)) return null;
 
     const bankById = new Map(banks.map((bank) => [bank.id, bank]));
-    const result: DetectedBank[] = [];
+    const outcome: DetectedBank[] = [];
 
     for (const entry of parsed as Partial<SerializedDetectedBank>[]) {
       if (typeof entry.bankId !== "number") continue;
       const bank = bankById.get(entry.bankId);
       if (!bank) continue;
-      result.push({
+      outcome.push({
         bank,
         senderAddress: entry.senderAddress ?? "",
         messageCount:
@@ -111,7 +123,7 @@ function readCachedDetectedBanks(banks: readonly Bank[]): DetectedBank[] | null 
       });
     }
 
-    return result.length > 0 ? result : null;
+    return outcome.length > 0 ? outcome : null;
   } catch {
     clearDetectedBanksCache();
     return null;
@@ -156,7 +168,7 @@ function filterUnregisteredSupported(
 export async function detectUnregisteredBanks(options?: {
   forceRefresh?: boolean;
   ports?: BankDetectionPorts;
-}): Promise<DetectedBank[]> {
+}): Promise<BankDetectionResult> {
   const nowMs = options?.ports?.now?.() ?? Date.now();
   const forceRefresh = options?.forceRefresh ?? false;
 
@@ -171,24 +183,21 @@ export async function detectUnregisteredBanks(options?: {
   if (!forceRefresh && isCacheFresh(nowMs)) {
     const cached = readCachedDetectedBanks(banks);
     if (cached != null) {
-      return filterUnregisteredSupported(
-        cached,
-        registeredBankIds,
-        supportedBankIds,
-      );
+      return {
+        detectedBanks: filterUnregisteredSupported(
+          cached,
+          registeredBankIds,
+          supportedBankIds,
+        ),
+        permissionDenied: false,
+        errorCode: null,
+        errorMessage: null,
+        fromCache: true,
+      };
     }
   }
 
   try {
-    const messages: SmsMessage[] = await scanInboxSmsInBatches({
-      columns: [SmsColumn.ADDRESS, SmsColumn.BODY, SmsColumn.DATE],
-      sortOrder: [new OrderBy(SmsColumn.DATE, Sort.DESC)],
-      batchSize: 50,
-      ...(options?.ports?.inboxReader
-        ? { reader: options.ports.inboxReader }
-        : {}),
-    });
-
     const grouped = new Map<
       number,
       {
@@ -201,45 +210,60 @@ export async function detectUnregisteredBanks(options?: {
       }
     >();
 
-    for (const message of messages) {
-      const address = message.originatingAddress?.trim();
-      if (!address) continue;
+    await scanInboxSmsInBatches({
+      columns: [SmsColumn.ADDRESS, SmsColumn.BODY, SmsColumn.DATE],
+      sortOrder: [new OrderBy(SmsColumn.DATE, Sort.DESC)],
+      batchSize: 50,
+      collectResults: false,
+      ...(options?.ports?.inboxReader
+        ? { reader: options.ports.inboxReader }
+        : {}),
+      onBatch: (messages) => {
+        for (const message of messages) {
+          const address = message.originatingAddress?.trim();
+          if (!address) continue;
 
-      const matchedBank = findBestBankForSenderAddress(address, banks);
-      if (!matchedBank || matchedBank.id === CASH_CONSTANTS.BANK_ID) continue;
+          const matchedBank = findBestBankForSenderAddress(address, banks);
+          if (!matchedBank || matchedBank.id === CASH_CONSTANTS.BANK_ID) {
+            continue;
+          }
 
-      const suggestion = suggestedAccountHolderNameFromSms(message.body ?? "");
-      const suggestionKey = suggestion
-        ? canonicalAccountHolderName(suggestion)
-        : null;
-      const msgIso =
-        typeof message.timestamp === "number" && message.timestamp > 0
-          ? new Date(message.timestamp).toISOString()
-          : null;
+          const suggestion = suggestedAccountHolderNameFromSms(
+            message.body ?? "",
+          );
+          const suggestionKey = suggestion
+            ? canonicalAccountHolderName(suggestion)
+            : null;
+          const msgIso =
+            typeof message.timestamp === "number" && message.timestamp > 0
+              ? new Date(message.timestamp).toISOString()
+              : null;
 
-      let entry = grouped.get(matchedBank.id);
-      if (!entry) {
-        entry = {
-          bank: matchedBank,
-          senderAddress: address,
-          messageCount: 0,
-          lastMessageDate: msgIso,
-          suggestions: [],
-          seenSuggestionKeys: new Set<string>(),
-        };
-        grouped.set(matchedBank.id, entry);
-      }
+          let entry = grouped.get(matchedBank.id);
+          if (!entry) {
+            entry = {
+              bank: matchedBank,
+              senderAddress: address,
+              messageCount: 0,
+              lastMessageDate: msgIso,
+              suggestions: [],
+              seenSuggestionKeys: new Set<string>(),
+            };
+            grouped.set(matchedBank.id, entry);
+          }
 
-      entry.messageCount += 1;
-      if (
-        suggestion &&
-        suggestionKey &&
-        !entry.seenSuggestionKeys.has(suggestionKey)
-      ) {
-        entry.seenSuggestionKeys.add(suggestionKey);
-        entry.suggestions.push(suggestion);
-      }
-    }
+          entry.messageCount += 1;
+          if (
+            suggestion &&
+            suggestionKey &&
+            !entry.seenSuggestionKeys.has(suggestionKey)
+          ) {
+            entry.seenSuggestionKeys.add(suggestionKey);
+            entry.suggestions.push(suggestion);
+          }
+        }
+      },
+    });
 
     const allDetected: DetectedBank[] = Array.from(grouped.values())
       .map((entry) => ({
@@ -255,20 +279,33 @@ export async function detectUnregisteredBanks(options?: {
       writeCachedDetectedBanks(allDetected, nowMs);
     }
 
-    return filterUnregisteredSupported(
-      allDetected,
-      registeredBankIds,
-      supportedBankIds,
-    );
-  } catch {
-    const cached = readCachedDetectedBanks(banks);
-    if (cached != null) {
-      return filterUnregisteredSupported(
-        cached,
+    return {
+      detectedBanks: filterUnregisteredSupported(
+        allDetected,
         registeredBankIds,
         supportedBankIds,
-      );
-    }
-    return [];
+      ),
+      permissionDenied: false,
+      errorCode: null,
+      errorMessage: null,
+      fromCache: false,
+    };
+  } catch (err) {
+    const classified = classifySmsReadFailure(err);
+    const cached = readCachedDetectedBanks(banks);
+    return {
+      detectedBanks:
+        cached != null
+          ? filterUnregisteredSupported(
+              cached,
+              registeredBankIds,
+              supportedBankIds,
+            )
+          : [],
+      permissionDenied: classified.permissionDenied,
+      errorCode: classified.code,
+      errorMessage: classified.message,
+      fromCache: cached != null,
+    };
   }
 }

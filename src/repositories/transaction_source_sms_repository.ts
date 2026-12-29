@@ -9,8 +9,13 @@ import { ObservablePersistMMKVv4 } from "./mmkv_persistence";
  */
 const transactionSourceSms$ = observable<{
   byReference: Record<string, TransactionSourceSmsRecord>;
+  dismissedFingerprints: Record<
+    string,
+    { dismissed_at: string; sender_address: string | null }
+  >;
 }>({
   byReference: {},
+  dismissedFingerprints: {},
 });
 
 persistObservable(transactionSourceSms$, {
@@ -42,6 +47,25 @@ export function deleteTransactionSourceSms(transactionReference: string): void {
   transactionSourceSms$.byReference[key].delete();
 }
 
+export function markSmsFingerprintDismissed(
+  sourceFingerprint: string,
+  meta?: { sender_address?: string | null },
+): void {
+  const key = sourceFingerprint.trim();
+  if (!key) return;
+  transactionSourceSms$.dismissedFingerprints[key].set({
+    dismissed_at: new Date().toISOString(),
+    sender_address: meta?.sender_address ?? null,
+  });
+}
+
+export function isSmsFingerprintDismissed(sourceFingerprint: string): boolean {
+  const key = sourceFingerprint.trim();
+  if (!key) return false;
+  return Boolean(transactionSourceSms$.dismissedFingerprints.peek()?.[key]);
+}
+
 export function clearTransactionSourceSms(): void {
   transactionSourceSms$.byReference.set({});
+  transactionSourceSms$.dismissedFingerprints.set({});
 }

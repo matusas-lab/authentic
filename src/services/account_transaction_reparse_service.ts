@@ -16,10 +16,16 @@ import {
   SmsFilter,
   type SmsMessage,
   Sort,
+  classifySmsReadFailure,
   scanInboxSmsInBatches,
 } from "../../modules/sms-reader";
 import { CASH_CONSTANTS, buildAtmReference } from "../constants/cash_constants";
 import type { Account } from "../models/account";
+import {
+  type AccountReparseFormValues,
+  OTHER_TRANSACTIONS_KEY,
+  resolveReparseStartDate,
+} from "../models/account_reparse_form";
 import type { Bank } from "../models/bank";
 import type { SmsPattern } from "../models/sms_pattern";
 import {
@@ -30,17 +36,20 @@ import {
   displayReference,
   hasManualOwnerAssignment,
 } from "../models/transaction";
+import type { FailedParseEntry } from "../providers/failed_parse_provider";
 import {
   getAccountsForBank,
   saveAccount,
 } from "../repositories/account_repository";
-import { getActiveBusiness } from "../repositories/business_repository";
+import {
+  getActiveBusiness,
+  initializeDefaultBusinessContext,
+} from "../repositories/business_repository";
 import {
   deleteFailedParse,
   deleteFailedParsesByIds,
   getAllFailedParses,
 } from "../repositories/failed_parse_repository";
-import type { FailedParseEntry } from "../providers/failed_parse_provider";
 import {
   deleteTransactionsByReferences,
   getAllTransactions,
@@ -52,11 +61,6 @@ import {
   registeredAccountNumbersMatch,
   resolveSmsOwnershipWithSource,
 } from "../utils/account_identity";
-import {
-  type AccountReparseFormValues,
-  OTHER_TRANSACTIONS_KEY,
-  resolveReparseStartDate,
-} from "../models/account_reparse_form";
 import { findBestBankForSenderAddress } from "../utils/bank_sender_matcher";
 import { extractTransactionDetails } from "../utils/pattern_parser";
 import {
@@ -71,6 +75,7 @@ import {
   scopeSmsReference,
 } from "../utils/sms_transaction_source";
 import { getBanks } from "./bank_config_service";
+import { syncCatalogs } from "./catalog_sync_service";
 import { cleanSmsText, getPatterns } from "./sms_config_services";
 import {
   ParseStatus,
@@ -249,7 +254,10 @@ function transactionIsNearParsedSmsDate(
   if (!messageDate) return false;
   const txTime = Date.parse(tx.captured_at);
   if (!Number.isFinite(txTime)) return false;
-  return Math.abs(txTime - messageDate.getTime()) <= SOURCE_ANCHORED_DUPLICATE_WINDOW_MS;
+  return (
+    Math.abs(txTime - messageDate.getTime()) <=
+    SOURCE_ANCHORED_DUPLICATE_WINDOW_MS
+  );
 }
 
 function transactionFallsInReparseRange(
@@ -285,11 +293,7 @@ function transactionBelongsToAccount(
   const candidateAccount =
     normalizeText(tx.owner_account_number) ?? normalizeText(tx.account_number);
   if (!candidateAccount) return false;
-  return registeredAccountNumbersMatch(
-    bank,
-    accountNumber,
-    candidateAccount,
-  );
+  return registeredAccountNumbersMatch(bank, accountNumber, candidateAccount);
 }
 
 function transactionIsUnmatchedForBank(
@@ -360,7 +364,9 @@ function transactionMatchesParsedSmsSource(
   if (tx.bank_id !== parsed.transaction.bank_id) return false;
   if (!sameTransactionType(tx.type, parsed.transaction.type)) return false;
   if (Math.abs(tx.amount - parsed.transaction.amount) > 0.0001) return false;
-  if (!sameParsedBalance(tx.current_balance, parsed.transaction.current_balance)) {
+  if (
+    !sameParsedBalance(tx.current_balance, parsed.transaction.current_balance)
+  ) {
     return false;
   }
 
@@ -420,7 +426,9 @@ function selectSourceBackedKeeper(
   let keeper = transactions[0];
   for (let i = 1; i < transactions.length; i += 1) {
     const candidate = transactions[i];
-    if (sourceKeeperScore(candidate, parsed) > sourceKeeperScore(keeper, parsed)) {
+    if (
+      sourceKeeperScore(candidate, parsed) > sourceKeeperScore(keeper, parsed)
+    ) {
       keeper = candidate;
     }
   }
@@ -486,8 +494,7 @@ function mergeSourceBackedTransactions(params: {
   matches: readonly Transaction[];
   parsed: Transaction;
 }): Transaction {
-  let merged =
-    mergeParsedFields(params.keeper, params.parsed) ?? params.keeper;
+  let merged = mergeParsedFields(params.keeper, params.parsed) ?? params.keeper;
 
   for (const candidate of params.matches) {
     if (candidate.id === params.keeper.id) continue;
@@ -516,45 +523,6 @@ function mergeSourceBackedTransactions(params: {
   return merged;
 }
 
-async function loadBankMessages(
-  bank: Bank,
-  options: {
-    startDate?: Date | null;
-    ports?: SmsIngestionPorts;
-  },
-): Promise<SmsMessage[]> {
-  const sinceTimestamp = options.startDate?.getTime();
-  const filter =
-    sinceTimestamp != null
-      ? SmsFilter.where(SmsColumn.DATE).greaterThanOrEqualTo(
-          sinceTimestamp.toString(),
-        )
-      : undefined;
-
-  const messages = await scanInboxSmsInBatches({
-    columns: [
-      SmsColumn.ID,
-      SmsColumn.ADDRESS,
-      SmsColumn.BODY,
-      SmsColumn.DATE,
-      SmsColumn.DATE_SENT,
-      SmsColumn.SUBSCRIPTION_ID,
-    ],
-    ...(filter ? { filter } : {}),
-    sortOrder: [new OrderBy(SmsColumn.DATE, Sort.DESC)],
-    batchSize: 50,
-    ...(options.ports?.inboxReader
-      ? { reader: options.ports.inboxReader }
-      : {}),
-  });
-
-  return messages.filter(
-    (msg) =>
-      findBestBankForSenderAddress(msg.originatingAddress, [bank]) !== null &&
-      (sinceTimestamp == null || (msg.timestamp ?? 0) >= sinceTimestamp),
-  );
-}
-
 async function scanBankMessagesOnce(params: {
   bank: Bank;
   banks: readonly Bank[];
@@ -566,161 +534,193 @@ async function scanBankMessagesOnce(params: {
   onProgress?: (stage: string, progress: number) => Promise<void> | void;
 }): Promise<PreparedBankSmsScan> {
   await params.onProgress?.("Fetching bank messages...", 0.08);
-  const messages = await loadBankMessages(params.bank, {
-    startDate: params.startDate,
-    ports: params.ports,
-  });
+  const sinceTimestamp = params.startDate?.getTime();
+  const filter =
+    sinceTimestamp != null
+      ? SmsFilter.where(SmsColumn.DATE).greaterThanOrEqualTo(
+          sinceTimestamp.toString(),
+        )
+      : undefined;
 
-  if (messages.length === 0) {
-    await params.onProgress?.("No bank messages found.", 0.7);
-    return {
-      scannedMessages: 0,
-      parsedMessages: [],
-      parsedMessagesByTarget: new Map(),
-      obsoleteTelebirrCreditReferences: new Set(),
-      obsoleteTelebirrDebitReferences: new Set(),
-    };
-  }
-
+  let scannedMessages = 0;
   const parsedMessages: ParsedBankSmsMessage[] = [];
   const parsedMessagesByTarget = new Map<string, ParsedBankSmsMessage[]>();
   const obsoleteTelebirrCreditReferences = new Set<string>();
   const obsoleteTelebirrDebitReferences = new Set<string>();
 
-  for (let i = 0; i < messages.length; i += 1) {
-    const message = messages[i];
-    const body = message.body;
-    const address = message.originatingAddress;
-    if (!body || !address) continue;
-
-    if (params.bank.id === 6 && isTelebirrAtmAuthorization(body)) {
-      const code = telebirrAtmAuthorizationCode(body);
-      if (code) {
-        obsoleteTelebirrDebitReferences.add(
-          canonicalSmsReference({ bankId: 6, storedReference: code }),
-        );
-      }
-      continue;
-    }
-
-    if (params.bank.id === 6 && isTelebirrAirtimeReceipt(body)) {
-      const ref = telebirrAirtimeReceiptReference(body);
-      if (ref) {
-        obsoleteTelebirrCreditReferences.add(
-          canonicalSmsReference({ bankId: 6, storedReference: ref }),
-        );
-      }
-      continue;
-    }
-
-    const messageDate =
-      typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
-        ? new Date(message.timestamp)
-        : null;
-    const cleanedBody = (params.ports?.config?.cleanSmsText ?? cleanSmsText)(
-      body,
-    );
-
-    const details = await extractTransactionDetails(
-      cleanedBody,
-      address,
-      messageDate,
-      params.relevantPatterns,
-      { banks: params.banks },
-    );
-    if (!details) {
-      if (__DEV__ && looksLikeTransactionMessage(body)) {
-        console.log(
-          `debug: ReparseFailedParse sender=${address} bankId=${params.bank.id} reason="No matching pattern found" body=${JSON.stringify(body)}`,
-        );
-      }
-      continue;
-    }
-
-    const parsedBankId =
-      typeof details.bankId === "number" ? details.bankId : params.bank.id;
-    const source = createSmsTransactionSource(
-      {
-        ...(message.id != null ? { id: message.id } : {}),
-        originatingAddress: address,
-        body,
-        ...(message.timestamp != null ? { timestamp: message.timestamp } : {}),
-      },
-      parsedBankId,
-    );
-    const scopedRef = scopeSmsReference({
-      bankId: parsedBankId,
-      reference: details.reference,
-      transactionType: details.type,
-    });
-    const ownership = resolveSmsOwnershipWithSource({
-      bank: params.bank,
-      accounts: params.bankAccounts,
-      messageBody: body,
-      parsedAccountNumber: details.accountNumber,
-      sourceSubscriptionId: message.subscriptionId,
-    });
-
-    const ownerAccountNumber = ownership?.account.account_number_masked ?? null;
-    const parsedBalance = parseNumericBalance(details.currentBalance);
-    if (__DEV__) {
-      console.log(
-        `debug: ReparseResult bankId=${parsedBankId} ref=${scopedRef} type=${details.type ?? "?"} amount=${details.amount ?? "null"} balance=${parsedBalance ?? "null"} parsed_account=${details.accountNumber ?? "none"} matched_owner=${ownerAccountNumber ?? "unmatched"}`,
+  await scanInboxSmsInBatches({
+    columns: [
+      SmsColumn.ID,
+      SmsColumn.ADDRESS,
+      SmsColumn.BODY,
+      SmsColumn.DATE,
+      SmsColumn.DATE_SENT,
+      SmsColumn.SUBSCRIPTION_ID,
+    ],
+    ...(filter ? { filter } : {}),
+    sortOrder: [new OrderBy(SmsColumn.DATE, Sort.DESC)],
+    batchSize: 50,
+    collectResults: false,
+    ...(params.ports?.inboxReader ? { reader: params.ports.inboxReader } : {}),
+    onBatch: async (batch, batchIndex) => {
+      const bankBatch = batch.filter(
+        (msg) =>
+          findBestBankForSenderAddress(msg.originatingAddress, [
+            params.bank,
+          ]) !== null &&
+          (sinceTimestamp == null || (msg.timestamp ?? 0) >= sinceTimestamp),
       );
-    }
-    const tx = createTransaction({
-      business_id: params.businessId,
-      account_id: ownership?.account.id ?? null,
-      bank_id: parsedBankId,
-      reference: scopedRef || `REPARSE_${Date.now()}_${i}`,
-      amount: details.amount ?? 0,
-      type: details.type,
-      creditor: details.creditor ?? details.receiver ?? null,
-      receiver: details.receiver ?? null,
-      account_number: details.accountNumber ?? null,
-      owner_account_number: ownerAccountNumber,
-      owner_assignment_source: ownership ? automaticOwnerAssignment : null,
-      current_balance: parsedBalance,
-      service_charge: details.serviceCharge ?? null,
-      vat: details.vat ?? null,
-      disaster_recovery: details.disasterRecovery ?? null,
-      total_amount: details.totalAmount ?? null,
-      transaction_link: details.transactionLink ?? null,
-      source_type: source.sourceType,
-      source_message_id: source.sourceMessageId ?? null,
-      source_fingerprint:
-        source.sourceFingerprint ?? `reparse-fp-${params.bank.id}-${i}`,
-      source_subscription_id:
-        message.subscriptionId != null && message.subscriptionId >= 0
-          ? message.subscriptionId
-          : null,
-      captured_at: (messageDate ?? new Date()).toISOString(),
-    });
+      if (bankBatch.length === 0) return;
 
-    const parsedEntry: ParsedBankSmsMessage = {
-      message,
-      body,
-      address,
-      messageDate,
-      transaction: tx,
-      sourceKey: sourceKeyFromTransaction(tx),
-      referenceKey: logicalLegKey(tx),
-      ownerAccountNumber,
-    };
-    parsedMessages.push(parsedEntry);
+      const stageProgress = Math.min(0.68, 0.12 + batchIndex * 0.08);
+      await params.onProgress?.("Scanning bank messages...", stageProgress);
 
-    if (parsedBankId === params.bank.id) {
-      const targetKey = ownerAccountNumber
-        ? parsedMessagesTargetKey(params.bank, ownerAccountNumber)
-        : UNMATCHED_PARSED_MESSAGES_KEY;
-      const list = parsedMessagesByTarget.get(targetKey) ?? [];
-      list.push(parsedEntry);
-      parsedMessagesByTarget.set(targetKey, list);
-    }
+      for (const message of bankBatch) {
+        const body = message.body;
+        const address = message.originatingAddress;
+        if (!body || !address) continue;
+        const msgIndex = scannedMessages;
+        scannedMessages += 1;
+
+        if (params.bank.id === 6 && isTelebirrAtmAuthorization(body)) {
+          const code = telebirrAtmAuthorizationCode(body);
+          if (code) {
+            obsoleteTelebirrDebitReferences.add(
+              canonicalSmsReference({ bankId: 6, storedReference: code }),
+            );
+          }
+          continue;
+        }
+
+        if (params.bank.id === 6 && isTelebirrAirtimeReceipt(body)) {
+          const ref = telebirrAirtimeReceiptReference(body);
+          if (ref) {
+            obsoleteTelebirrCreditReferences.add(
+              canonicalSmsReference({ bankId: 6, storedReference: ref }),
+            );
+          }
+          continue;
+        }
+
+        const messageDate =
+          typeof message.timestamp === "number" &&
+          Number.isFinite(message.timestamp)
+            ? new Date(message.timestamp)
+            : null;
+        const cleanedBody = (
+          params.ports?.config?.cleanSmsText ?? cleanSmsText
+        )(body);
+
+        const details = await extractTransactionDetails(
+          cleanedBody,
+          address,
+          messageDate,
+          params.relevantPatterns,
+          { banks: params.banks },
+        );
+        if (!details) {
+          if (__DEV__ && looksLikeTransactionMessage(body)) {
+            console.log(
+              `debug: ReparseFailedParse sender=${address} bankId=${params.bank.id} reason="No matching pattern found" body=${JSON.stringify(body)}`,
+            );
+          }
+          continue;
+        }
+
+        const parsedBankId =
+          typeof details.bankId === "number" ? details.bankId : params.bank.id;
+        const source = createSmsTransactionSource(
+          {
+            ...(message.id != null ? { id: message.id } : {}),
+            originatingAddress: address,
+            body,
+            ...(message.timestamp != null
+              ? { timestamp: message.timestamp }
+              : {}),
+          },
+          parsedBankId,
+        );
+        const scopedRef = scopeSmsReference({
+          bankId: parsedBankId,
+          reference: details.reference,
+          transactionType: details.type,
+        });
+        const ownership = resolveSmsOwnershipWithSource({
+          bank: params.bank,
+          accounts: params.bankAccounts,
+          messageBody: body,
+          parsedAccountNumber: details.accountNumber,
+          sourceSubscriptionId: message.subscriptionId,
+        });
+
+        const ownerAccountNumber =
+          ownership?.account.account_number_masked ?? null;
+        const parsedBalance = parseNumericBalance(details.currentBalance);
+        if (__DEV__) {
+          console.log(
+            `debug: ReparseResult bankId=${parsedBankId} ref=${scopedRef} type=${details.type ?? "?"} amount=${details.amount ?? "null"} balance=${parsedBalance ?? "null"} parsed_account=${details.accountNumber ?? "none"} matched_owner=${ownerAccountNumber ?? "unmatched"}`,
+          );
+        }
+        const tx = createTransaction({
+          business_id: params.businessId,
+          account_id: ownership?.account.id ?? null,
+          bank_id: parsedBankId,
+          reference: scopedRef || `REPARSE_${Date.now()}_${msgIndex}`,
+          amount: details.amount ?? 0,
+          type: details.type,
+          creditor: details.creditor ?? details.receiver ?? null,
+          receiver: details.receiver ?? null,
+          account_number: details.accountNumber ?? null,
+          owner_account_number: ownerAccountNumber,
+          owner_assignment_source: ownership ? automaticOwnerAssignment : null,
+          current_balance: parsedBalance,
+          service_charge: details.serviceCharge ?? null,
+          vat: details.vat ?? null,
+          disaster_recovery: details.disasterRecovery ?? null,
+          total_amount: details.totalAmount ?? null,
+          transaction_link: details.transactionLink ?? null,
+          source_type: source.sourceType,
+          source_message_id: source.sourceMessageId ?? null,
+          source_fingerprint:
+            source.sourceFingerprint ??
+            `reparse-fp-${params.bank.id}-${msgIndex}`,
+          source_subscription_id:
+            message.subscriptionId != null && message.subscriptionId >= 0
+              ? message.subscriptionId
+              : null,
+          captured_at: (messageDate ?? new Date()).toISOString(),
+        });
+
+        const parsedEntry: ParsedBankSmsMessage = {
+          message,
+          body,
+          address,
+          messageDate,
+          transaction: tx,
+          sourceKey: sourceKeyFromTransaction(tx),
+          referenceKey: logicalLegKey(tx),
+          ownerAccountNumber,
+        };
+        parsedMessages.push(parsedEntry);
+
+        if (parsedBankId === params.bank.id) {
+          const targetKey = ownerAccountNumber
+            ? parsedMessagesTargetKey(params.bank, ownerAccountNumber)
+            : UNMATCHED_PARSED_MESSAGES_KEY;
+          const list = parsedMessagesByTarget.get(targetKey) ?? [];
+          list.push(parsedEntry);
+          parsedMessagesByTarget.set(targetKey, list);
+        }
+      }
+    },
+  });
+
+  if (scannedMessages === 0) {
+    await params.onProgress?.("No bank messages found.", 0.7);
   }
 
   return {
-    scannedMessages: messages.length,
+    scannedMessages,
     parsedMessages,
     parsedMessagesByTarget,
     obsoleteTelebirrCreditReferences,
@@ -895,7 +895,9 @@ function resolveSourceBackedDuplicatesForAccount(params: {
     );
     const duplicateReferences = duplicateTransactions
       .map((tx) => tx.reference)
-      .filter((ref): ref is string => typeof ref === "string" && ref.length > 0);
+      .filter(
+        (ref): ref is string => typeof ref === "string" && ref.length > 0,
+      );
 
     if (mergedKeeper !== keeper) {
       upsertTransaction(mergedKeeper);
@@ -1017,15 +1019,15 @@ export async function retrySingleFailedParse(
   const parsedDate = Date.parse(entry.received_at);
   const messageDate = Number.isFinite(parsedDate) ? new Date(parsedDate) : null;
 
-  const result = await retryFailedParse(entry.body, entry.sender, {
+  const outcome = await retryFailedParse(entry.body, entry.sender, {
     messageDate,
     skipAutoCategorization: options?.skipAutoCategorization ?? false,
     ports: options?.ports,
   });
 
   const resolved =
-    result.status === ParseStatus.success ||
-    result.status === ParseStatus.duplicate;
+    outcome.status === ParseStatus.success ||
+    outcome.status === ParseStatus.duplicate;
 
   if (resolved) {
     deleteFailedParse(entry.client_id);
@@ -1033,9 +1035,9 @@ export async function retrySingleFailedParse(
 
   return {
     resolved,
-    status: result.status,
-    reason: result.reason ?? null,
-    transaction: result.transaction ?? null,
+    status: outcome.status,
+    reason: outcome.reason ?? null,
+    transaction: outcome.transaction ?? null,
   };
 }
 
@@ -1045,6 +1047,9 @@ export async function reparseFailedParses(options?: {
   skipAutoCategorization?: boolean;
   ports?: SmsIngestionPorts;
 }): Promise<ReparseFailedParsesResult> {
+  if (!options?.ports?.config?.getPatterns) {
+    await syncCatalogs({ timeoutMs: 5_000 }).catch(() => {});
+  }
   const businessId = options?.businessId ?? getActiveBusiness()?.id;
   const banks = await (options?.ports?.config?.getBanks ?? getBanks)({
     allowRemoteFetch: false,
@@ -1066,19 +1071,19 @@ export async function reparseFailedParses(options?: {
       ? new Date(parsedDate)
       : null;
 
-    const result = await retryFailedParse(entry.body, entry.sender, {
+    const outcome = await retryFailedParse(entry.body, entry.sender, {
       messageDate,
       skipAutoCategorization: options?.skipAutoCategorization ?? false,
       ports: options?.ports,
     });
 
     if (
-      result.status === ParseStatus.success ||
-      result.status === ParseStatus.duplicate
+      outcome.status === ParseStatus.success ||
+      outcome.status === ParseStatus.duplicate
     ) {
       resolvedClientIds.push(entry.client_id);
-      if (result.status === ParseStatus.success && result.transaction) {
-        importedTransactionDetails.push(result.transaction);
+      if (outcome.status === ParseStatus.success && outcome.transaction) {
+        importedTransactionDetails.push(outcome.transaction);
       }
     }
   }
@@ -1118,7 +1123,7 @@ export async function reparseAccountTransactions(
   }
 
   const businessId =
-    getActiveBusiness()?.id ?? "00000000-0000-4000-8000-000000000001";
+    getActiveBusiness()?.id ?? initializeDefaultBusinessContext().business.id;
   const banks = await (params.ports?.config?.getBanks ?? getBanks)({
     allowRemoteFetch: false,
   });
@@ -1145,222 +1150,239 @@ export async function reparseAccountTransactions(
   const importedTransactionDetails: Transaction[] = [];
   const importedReferences = new Set<string>();
 
-  if (reprocessFailed) {
-    const failedResult = await reparseFailedParses({
-      bankId: params.bankId,
-      businessId,
-      skipAutoCategorization: !applyAutoCategorization,
-      ports: params.ports,
-    });
-    resolvedFailedParses = failedResult.resolvedFailedParses;
-    for (const tx of failedResult.importedTransactionDetails) {
-      const key = logicalLegKey(tx);
-      if (key) importedReferences.add(key);
-      importedTransactionDetails.push(tx);
-    }
-  }
-
-  const scan = await scanBankMessagesOnce({
-    bank,
-    banks,
-    relevantPatterns,
-    bankAccounts,
-    businessId,
-    startDate: params.startDate,
-    ports: params.ports,
-    onProgress: params.onProgress,
-  });
-
-  const targetKey = unmatchedOnly
-    ? UNMATCHED_PARSED_MESSAGES_KEY
-    : parsedMessagesTargetKey(bank, params.accountNumber);
-  const parsedBankMessages = scan.parsedMessagesByTarget.get(targetKey) ?? [];
-
-  const existingByReference = new Map<string, Transaction>();
-  for (const tx of getAllTransactions(businessId)) {
-    if (tx.bank_id !== bank.id) continue;
-    const key = logicalLegKey(tx);
-    if (key) existingByReference.set(key, tx);
-  }
-
-  const matchedReferences = new Set<string>();
-  const updatedReferences = new Set<string>();
-  const categorizedReferences = new Set<string>();
-  const linkAddedReferences = new Set<string>();
-  const parsedSourceSmsTransactions: ParsedSourceSmsTransaction[] = [];
-
-  for (const parsedEntry of parsedBankMessages) {
-    const reparsed = parsedEntry.transaction;
-    const refKey = parsedEntry.referenceKey;
-    if (parsedEntry.sourceKey) {
-      parsedSourceSmsTransactions.push({
-        transaction: reparsed,
-        sourceKey: parsedEntry.sourceKey,
-        referenceKey: refKey,
-        messageDate: parsedEntry.messageDate,
-      });
-    }
-
-    const existing = refKey ? existingByReference.get(refKey) : undefined;
-    if (existing && refKey) {
-      matchedReferences.add(refKey);
-      if (refreshExistingTransactions) {
-        const updated = mergeParsedFields(existing, reparsed);
-        if (updated) {
-          upsertTransaction(updated);
-          existingByReference.set(refKey, updated);
-          if (!importedReferences.has(refKey)) {
-            updatedReferences.add(refKey);
-          }
-          if (
-            !normalizeText(existing.transaction_link) &&
-            normalizeText(updated.transaction_link)
-          ) {
-            linkAddedReferences.add(refKey);
-          }
-        }
-      }
-      // Guard ATM Cash Wallet counterpart against double creation
-      if (
-        existing.reference &&
-        isAtmWithdrawal(
-          { type: existing.type ?? "", patternDescription: "" },
-          parsedEntry.body,
-        )
-      ) {
-        const cashRef = buildAtmReference(existing.reference);
-        if (!getTransactionByReference(cashRef, businessId)) {
-          await createCashTransactionForAtmWithdrawal(
-            existing,
-            getAllTransactions(businessId),
-            params.ports,
-          );
-        }
-      }
-      continue;
-    }
-
-    if (!importMissedTransactions) continue;
-
-    // Skip if already imported via source_message_id or source_fingerprint
-    const alreadyImported = Array.from(existingByReference.values()).some(
-      (tx) =>
-        (reparsed.source_message_id &&
-          tx.source_message_id === reparsed.source_message_id) ||
-        (reparsed.source_fingerprint &&
-          tx.source_fingerprint === reparsed.source_fingerprint),
-    );
-    if (alreadyImported) continue;
-
-    const importResult = await retryFailedParse(
-      parsedEntry.body,
-      parsedEntry.address,
-      {
-        messageDate: parsedEntry.messageDate,
-        sourceMessageId: parsedEntry.message.id,
-        sourceSubscriptionId: parsedEntry.message.subscriptionId,
-        skipDashenExpenseDuplicates: true,
+  try {
+    if (reprocessFailed) {
+      const failedResult = await reparseFailedParses({
+        bankId: params.bankId,
+        businessId,
         skipAutoCategorization: !applyAutoCategorization,
         ports: params.ports,
-      },
-    );
+      });
+      resolvedFailedParses = failedResult.resolvedFailedParses;
+      for (const tx of failedResult.importedTransactionDetails) {
+        const key = logicalLegKey(tx);
+        if (key) importedReferences.add(key);
+        importedTransactionDetails.push(tx);
+      }
+    }
 
-    if (
-      importResult.status === ParseStatus.success &&
-      importResult.transaction
-    ) {
-      const imported = importResult.transaction;
-      const importedRefKey = logicalLegKey(imported);
-      if (importedRefKey) {
-        existingByReference.set(importedRefKey, imported);
-        importedReferences.add(importedRefKey);
-        importedTransactionDetails.push(imported);
-        if (imported.category_id) {
-          categorizedReferences.add(importedRefKey);
+    const scan = await scanBankMessagesOnce({
+      bank,
+      banks,
+      relevantPatterns,
+      bankAccounts,
+      businessId,
+      startDate: params.startDate,
+      ports: params.ports,
+      onProgress: params.onProgress,
+    });
+
+    const targetKey = unmatchedOnly
+      ? UNMATCHED_PARSED_MESSAGES_KEY
+      : parsedMessagesTargetKey(bank, params.accountNumber);
+    const parsedBankMessages = scan.parsedMessagesByTarget.get(targetKey) ?? [];
+
+    const existingByReference = new Map<string, Transaction>();
+    for (const tx of getAllTransactions(businessId)) {
+      if (tx.bank_id !== bank.id) continue;
+      const key = logicalLegKey(tx);
+      if (key) existingByReference.set(key, tx);
+    }
+
+    const matchedReferences = new Set<string>();
+    const updatedReferences = new Set<string>();
+    const categorizedReferences = new Set<string>();
+    const linkAddedReferences = new Set<string>();
+    const parsedSourceSmsTransactions: ParsedSourceSmsTransaction[] = [];
+
+    for (const parsedEntry of parsedBankMessages) {
+      const reparsed = parsedEntry.transaction;
+      const refKey = parsedEntry.referenceKey;
+      if (parsedEntry.sourceKey) {
+        parsedSourceSmsTransactions.push({
+          transaction: reparsed,
+          sourceKey: parsedEntry.sourceKey,
+          referenceKey: refKey,
+          messageDate: parsedEntry.messageDate,
+        });
+      }
+
+      const existing = refKey ? existingByReference.get(refKey) : undefined;
+      if (existing && refKey) {
+        matchedReferences.add(refKey);
+        if (refreshExistingTransactions) {
+          const updated = mergeParsedFields(existing, reparsed);
+          if (updated) {
+            upsertTransaction(updated);
+            existingByReference.set(refKey, updated);
+            if (!importedReferences.has(refKey)) {
+              updatedReferences.add(refKey);
+            }
+            if (
+              !normalizeText(existing.transaction_link) &&
+              normalizeText(updated.transaction_link)
+            ) {
+              linkAddedReferences.add(refKey);
+            }
+          }
+        }
+        // Guard ATM Cash Wallet counterpart against double creation
+        if (
+          existing.reference &&
+          isAtmWithdrawal(
+            { type: existing.type ?? "", patternDescription: "" },
+            parsedEntry.body,
+          )
+        ) {
+          const cashRef = buildAtmReference(existing.reference);
+          if (!getTransactionByReference(cashRef, businessId)) {
+            await createCashTransactionForAtmWithdrawal(
+              existing,
+              getAllTransactions(businessId),
+              params.ports,
+            );
+          }
+        }
+        continue;
+      }
+
+      if (!importMissedTransactions) continue;
+
+      // Skip if already imported via source_message_id or source_fingerprint
+      const alreadyImported = Array.from(existingByReference.values()).some(
+        (tx) =>
+          (reparsed.source_message_id &&
+            tx.source_message_id === reparsed.source_message_id) ||
+          (reparsed.source_fingerprint &&
+            tx.source_fingerprint === reparsed.source_fingerprint),
+      );
+      if (alreadyImported) continue;
+
+      const importResult = await retryFailedParse(
+        parsedEntry.body,
+        parsedEntry.address,
+        {
+          messageDate: parsedEntry.messageDate,
+          sourceMessageId: parsedEntry.message.id,
+          sourceSubscriptionId: parsedEntry.message.subscriptionId,
+          skipDashenExpenseDuplicates: true,
+          skipAutoCategorization: !applyAutoCategorization,
+          ports: params.ports,
+        },
+      );
+
+      if (
+        importResult.status === ParseStatus.success &&
+        importResult.transaction
+      ) {
+        const imported = importResult.transaction;
+        const importedRefKey = logicalLegKey(imported);
+        if (importedRefKey) {
+          existingByReference.set(importedRefKey, imported);
+          importedReferences.add(importedRefKey);
+          importedTransactionDetails.push(imported);
+          if (imported.category_id) {
+            categorizedReferences.add(importedRefKey);
+          }
         }
       }
     }
-  }
 
-  // Obsolete Telebirr ATM / airtime cleanup
-  const obsoleteAtmCashRefs = new Set(
-    Array.from(scan.obsoleteTelebirrDebitReferences).map(buildAtmReference),
-  );
-  const obsoleteTransactions = getAllTransactions(businessId).filter((tx) => {
-    const txRef = tx.reference?.trim() ?? "";
-    if (!txRef) return false;
-    if (tx.bank_id === CASH_CONSTANTS.BANK_ID) {
-      return obsoleteAtmCashRefs.has(txRef);
-    }
-    if (tx.bank_id !== bank.id) return false;
-    const type = (tx.type ?? "").trim().toUpperCase();
-    const ref = canonicalSmsReference({
-      bankId: tx.bank_id,
-      storedReference: txRef,
+    // Obsolete Telebirr ATM / airtime cleanup
+    const obsoleteAtmCashRefs = new Set(
+      Array.from(scan.obsoleteTelebirrDebitReferences).map(buildAtmReference),
+    );
+    const obsoleteTransactions = getAllTransactions(businessId).filter((tx) => {
+      const txRef = tx.reference?.trim() ?? "";
+      if (!txRef) return false;
+      if (tx.bank_id === CASH_CONSTANTS.BANK_ID) {
+        return obsoleteAtmCashRefs.has(txRef);
+      }
+      if (tx.bank_id !== bank.id) return false;
+      const type = (tx.type ?? "").trim().toUpperCase();
+      const ref = canonicalSmsReference({
+        bankId: tx.bank_id,
+        storedReference: txRef,
+      });
+      return (
+        (type === "CREDIT" && scan.obsoleteTelebirrCreditReferences.has(ref)) ||
+        (type === "DEBIT" && scan.obsoleteTelebirrDebitReferences.has(ref))
+      );
     });
-    return (
-      (type === "CREDIT" &&
-        scan.obsoleteTelebirrCreditReferences.has(ref)) ||
-      (type === "DEBIT" && scan.obsoleteTelebirrDebitReferences.has(ref))
-    );
-  });
 
-  if (obsoleteTransactions.length > 0) {
-    deleteTransactionsByReferences(
-      obsoleteTransactions
-        .map((tx) => tx.reference)
-        .filter((ref): ref is string => typeof ref === "string" && ref.length > 0),
-      businessId,
-    );
-  }
+    if (obsoleteTransactions.length > 0) {
+      deleteTransactionsByReferences(
+        obsoleteTransactions
+          .map((tx) => tx.reference)
+          .filter(
+            (ref): ref is string => typeof ref === "string" && ref.length > 0,
+          ),
+        businessId,
+      );
+    }
 
-  const cleanup = resolveSourceBackedDuplicatesForAccount({
-    bank,
-    accountNumber: params.accountNumber,
-    bankAccounts,
-    parsedSmsTransactions: parsedSourceSmsTransactions,
-    businessId,
-    startDate: params.startDate,
-    unmatchedOnly,
-  });
-
-  for (const ref of cleanup.updatedReferences) updatedReferences.add(ref);
-  for (const ref of cleanup.linkAddedReferences) linkAddedReferences.add(ref);
-
-  if (!unmatchedOnly) {
-    const balanceUpdated = reconcileChronologicalAccountBalances({
+    const cleanup = resolveSourceBackedDuplicatesForAccount({
       bank,
       accountNumber: params.accountNumber,
-      bankAccounts: getAccountsForBank(params.bankId),
+      bankAccounts,
+      parsedSmsTransactions: parsedSourceSmsTransactions,
       businessId,
+      startDate: params.startDate,
+      unmatchedOnly,
     });
-    if (balanceUpdated > 0) {
-      // Balance updates are reflected in updatedTransactions count
-      for (let i = 0; i < balanceUpdated; i += 1) {
-        updatedReferences.add(`__balance_reconciled_${i}`);
+
+    for (const ref of cleanup.updatedReferences) updatedReferences.add(ref);
+    for (const ref of cleanup.linkAddedReferences) linkAddedReferences.add(ref);
+
+    if (!unmatchedOnly) {
+      const balanceUpdated = reconcileChronologicalAccountBalances({
+        bank,
+        accountNumber: params.accountNumber,
+        bankAccounts: getAccountsForBank(params.bankId),
+        businessId,
+      });
+      if (balanceUpdated > 0) {
+        // Balance updates are reflected in updatedTransactions count
+        for (let i = 0; i < balanceUpdated; i += 1) {
+          updatedReferences.add(`__balance_reconciled_${i}`);
+        }
       }
     }
+
+    await params.onProgress?.("Finishing reparse...", 1.0);
+
+    return createEmptyReparseResult({
+      scannedMessages: scan.scannedMessages,
+      parsedMessages: scan.parsedMessages.length,
+      matchedTransactions: matchedReferences.size,
+      updatedTransactions: updatedReferences.size,
+      importedTransactions: importedReferences.size,
+      categorizedTransactions: categorizedReferences.size,
+      addedReceiptLinks: linkAddedReferences.size,
+      removedDuplicateTransactions:
+        cleanup.removedDuplicateTransactions + obsoleteTransactions.length,
+      resolvedFailedParses,
+      importedTransactionDetails,
+      removedDuplicateTransactionDetails: [
+        ...cleanup.removedDuplicateTransactionDetails,
+        ...obsoleteTransactions,
+      ],
+    });
+  } catch (err) {
+    const classified = classifySmsReadFailure(err);
+    if (process.env.JEST_WORKER_ID === undefined) {
+      console.warn(
+        `[reparse] account_reparse_failed bankId=${params.bankId} code=${classified.code} message=${classified.message}`,
+      );
+    }
+    return createEmptyReparseResult({
+      permissionDenied: classified.permissionDenied,
+      errorMessage: classified.message,
+      resolvedFailedParses,
+      importedTransactions: importedTransactionDetails.length,
+      importedTransactionDetails,
+    });
   }
-
-  await params.onProgress?.("Finishing reparse...", 1.0);
-
-  return createEmptyReparseResult({
-    scannedMessages: scan.scannedMessages,
-    parsedMessages: scan.parsedMessages.length,
-    matchedTransactions: matchedReferences.size,
-    updatedTransactions: updatedReferences.size,
-    importedTransactions: importedReferences.size,
-    categorizedTransactions: categorizedReferences.size,
-    addedReceiptLinks: linkAddedReferences.size,
-    removedDuplicateTransactions:
-      cleanup.removedDuplicateTransactions + obsoleteTransactions.length,
-    resolvedFailedParses,
-    importedTransactionDetails,
-    removedDuplicateTransactionDetails: [
-      ...cleanup.removedDuplicateTransactionDetails,
-      ...obsoleteTransactions,
-    ],
-  });
 }
 
 export interface ResolvedReparseTarget {
@@ -1405,7 +1427,7 @@ export interface AccountReparseSelectionExecutionResult {
   readonly selectionLabel: string;
   readonly selectionCount: number;
   readonly completedAt: string;
-  readonly result: AccountTransactionReparseResult;
+  readonly outcome: AccountTransactionReparseResult;
 }
 
 export async function executeAccountReparseSelection(params: {
@@ -1437,15 +1459,16 @@ export async function executeAccountReparseSelection(params: {
       refreshExistingTransactions: params.values.refreshExistingTransactions,
       importMissedTransactions: params.values.importMissedTransactions,
       applyAutoCategorization: params.values.applyAutoCategorization,
-      ports: params.ports?.inboxReader
-        ? { inboxReader: params.ports.inboxReader }
-        : undefined,
+      ports: params.ports,
       onProgress: params.onProgress,
     });
     aggregated.unsupported ||= res.unsupported;
     aggregated.permissionDenied ||= res.permissionDenied;
     if (res.errorMessage && !aggregated.errorMessage) {
       aggregated.errorMessage = res.errorMessage;
+    } else if (res.permissionDenied && !aggregated.errorMessage) {
+      aggregated.errorMessage =
+        "SMS permission is required to reparse bank messages.";
     }
     aggregated.scannedMessages += res.scannedMessages;
     aggregated.parsedMessages += res.parsedMessages;
@@ -1473,7 +1496,7 @@ export async function executeAccountReparseSelection(params: {
       hour: "2-digit",
       minute: "2-digit",
     }),
-    result: aggregated,
+    outcome: aggregated,
   };
 }
 

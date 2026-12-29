@@ -1,7 +1,12 @@
 import { computed, observable } from "@legendapp/state";
-import { persistObservable } from "@legendapp/state/persist";
 import type { Transaction } from "../models/transaction";
-import { ObservablePersistMMKVv4 } from "../repositories/mmkv_persistence";
+import { persistSyncedObservable } from "../repositories/supabase_remote_plugin";
+import {
+  businessProvider$,
+  matchesActiveBusinessBranchScope,
+} from "./business_provider";
+
+export const TRANSACTION_STORAGE_KEY = "authentic_transactions";
 
 export interface TransactionProviderState {
   byId: Record<string, Transaction>;
@@ -11,15 +16,46 @@ export const transactionProvider$ = observable<TransactionProviderState>({
   byId: {},
 });
 
-persistObservable(transactionProvider$, {
-  local: "authentic_transactions",
-  pluginLocal: ObservablePersistMMKVv4,
-});
+persistSyncedObservable<"transactions", TransactionProviderState>(
+  transactionProvider$,
+  {
+    local: TRANSACTION_STORAGE_KEY,
+    table: "transactions",
+    onConflict: "business_id,source_fingerprint",
+    secondaryConflictKeys: ["business_id,reference"],
+  },
+);
+
+function compareTransactionsNewestFirst(a: Transaction, b: Transaction): number {
+  const aIso = a.transaction_at ?? a.captured_at;
+  const bIso = b.transaction_at ?? b.captured_at;
+  const diff = Date.parse(bIso) - Date.parse(aIso);
+  if (Number.isFinite(diff) && diff !== 0) return diff;
+  return b.captured_at.localeCompare(a.captured_at);
+}
+
+function selectScopedTransactions(assigned: boolean): Transaction[] {
+  const activeBusinessId = businessProvider$.activeBusinessId.get();
+  if (!activeBusinessId) return [];
+  const activeBranchId = businessProvider$.activeBranchId.get();
+  return Object.values(transactionProvider$.byId.get())
+    .filter(
+      (tx) =>
+        matchesActiveBusinessBranchScope(
+          tx,
+          activeBusinessId,
+          activeBranchId,
+        ) && (assigned ? tx.account_id != null : tx.account_id == null),
+    )
+    .sort(compareTransactionsNewestFirst);
+}
 
 export const transactionList$ = computed<Transaction[]>(() =>
-  Object.values(transactionProvider$.byId.get()).sort((a, b) =>
-    b.captured_at.localeCompare(a.captured_at),
-  ),
+  selectScopedTransactions(true),
+);
+
+export const unassignedTransactions$ = computed<Transaction[]>(() =>
+  selectScopedTransactions(false),
 );
 
 export function filterTodayTransactions(

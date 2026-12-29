@@ -5,16 +5,21 @@ import * as ExpoSmsListener from "expo-sms-listener";
 import { CASH_CONSTANTS, buildAtmReference } from "../../constants/cash_constants";
 import { createAccount } from "../../models/account";
 import { createAutoCategoryRule } from "../../models/auto_category_rule";
-import { DEFAULT_PREAUTH_BUSINESS_ID } from "../../models/business";
+import {
+  createBusiness,
+  DEFAULT_PREAUTH_BUSINESS_ID,
+} from "../../models/business";
 import { DEFAULT_PREAUTH_MAIN_BRANCH_ID } from "../../models/branch";
 import {
   automaticOwnerAssignment,
-  defaultOwnerAssignment,
   manualOwnerAssignment,
   selectedCategoryIds,
 } from "../../models/transaction";
 import { accountProvider$ } from "../../providers/account_provider";
-import { autoCategoryRuleProvider$ } from "../../providers/auto_category_rule_provider";
+import {
+  autoCategoryRuleProvider$,
+  setAutoCategorizationEnabled,
+} from "../../providers/auto_category_rule_provider";
 import { businessProvider$ } from "../../providers/business_provider";
 import { failedParseProvider$ } from "../../providers/failed_parse_provider";
 import { transactionProvider$ } from "../../providers/transaction_provider";
@@ -339,6 +344,33 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     expect(selectedCategoryIds(tx!)).toEqual(["cat-sales-primary"]);
   });
 
+  it("skips AutoCategoryRule matching when autoCategoryRuleProvider$.enabled is false", async () => {
+    registerDefaultTestAccounts();
+
+    upsertAutoCategoryRule(
+      createAutoCategoryRule({
+        business_id: DEFAULT_PREAUTH_BUSINESS_ID,
+        category_id: "cat-sales-primary",
+        counterparty: "abubeker demissise shewanega",
+        flow: "income",
+        is_primary: true,
+      }),
+    );
+
+    setAutoCategorizationEnabled(false);
+    try {
+      const tx = await processMessage(sampleCbeCredit, "CBE", {
+        allowRemoteBankFetch: false,
+        allowRemotePatternFetch: false,
+      });
+
+      expect(tx?.category_id).toBeNull();
+      expect(selectedCategoryIds(tx!)).toEqual([]);
+    } finally {
+      setAutoCategorizationEnabled(true);
+    }
+  });
+
   it("matches phone/mask/greeting, binds dual-SIM sms_subscription_id, and falls back deterministically to is_default", async () => {
     // 1. Two Telebirr accounts: primary (SIM 1 learned from greeting) & secondary (SIM 2)
     const tbMain = saveAccount(
@@ -414,8 +446,7 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
       }),
     );
 
-    // Generic CBE message omitting explicit account number -> routes to cbeDefault with defaultOwnerAssignment
-    // and does NOT bind sms_subscription_id = 0 from a default fallback
+    // ADR 0007: Generic SMS omitting explicit account number is held locally as Unassigned (account_id: null)
     const genericCbeCredited =
       "Dear Customer, your Account has been credited with ETB 750.00 on 21/11/2026. Your Current Balance is ETB 3,500.00. Ref: CBE-DEF-1";
     const defaultFallbackTx = await processMessage(genericCbeCredited, "CBE", {
@@ -440,11 +471,9 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
         },
       },
     });
-    expect(defaultFallbackTx?.account_id).toBe(cbeDefault.id);
-    expect(defaultFallbackTx?.owner_account_number).toBe("1***4623");
-    expect(defaultFallbackTx?.owner_assignment_source).toBe(
-      defaultOwnerAssignment,
-    );
+    expect(defaultFallbackTx?.account_id).toBeNull();
+    expect(defaultFallbackTx?.owner_account_number).toBeNull();
+    expect(defaultFallbackTx?.owner_assignment_source).toBeNull();
     expect(
       accountProvider$.byId[cbeDefault.id].peek()?.sms_subscription_id,
     ).toBeNull();
@@ -505,7 +534,39 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
   });
 
   it("handles onBackgroundMessage SmsBackgroundTaskData with canonical SIM lookup, notification, and dedup on catch-up", async () => {
-    registerDefaultTestAccounts();
+    const realBizId = "11111111-1111-4111-8111-111111111111";
+    businessProvider$.businesses[realBizId].set(
+      createBusiness({
+        id: realBizId,
+        name: "Test Biz",
+        code: "TEST",
+        created_by: "owner-1",
+      }),
+    );
+    businessProvider$.activeBusinessId.set(realBizId);
+    saveAccount(
+      createAccount({
+        business_id: realBizId,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 6,
+        account_number_masked: "0911223344",
+        account_match_key: "0911223344",
+        account_holder_name: "Matusala",
+        sms_subscription_id: 1,
+        is_default: true,
+      }),
+    );
+    saveAccount(
+      createAccount({
+        business_id: realBizId,
+        branch_id: DEFAULT_PREAUTH_MAIN_BRANCH_ID,
+        bank_id: 6,
+        account_number_masked: "0922334455",
+        account_match_key: "0922334455",
+        account_holder_name: "Store Wallet",
+        sms_subscription_id: 2,
+      }),
+    );
 
     const notified: string[] = [];
     const timestamp = 1763647200000;
@@ -535,7 +596,7 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
       },
     );
 
-    const allAfterBg = getAllTransactions(DEFAULT_PREAUTH_BUSINESS_ID);
+    const allAfterBg = getAllTransactions(realBizId);
     expect(allAfterBg).toHaveLength(1);
     const saved = allAfterBg[0]!;
     expect(saved.source_message_id).toBe("inbox-tb-77");
@@ -551,7 +612,7 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     });
     expect(catchup.duplicates).toBe(1);
     expect(catchup.added).toBe(0);
-    expect(getAllTransactions(DEFAULT_PREAUTH_BUSINESS_ID)).toHaveLength(1);
+    expect(getAllTransactions(realBizId)).toHaveLength(1);
   });
 
   it("dispatches expo-notifications for regular Bank SMS and suppresses self-transfers between owned Accounts", async () => {
@@ -944,5 +1005,58 @@ describe("SMS Collection & Ingestion Engine (Design 3 & MMKV v4 Persistence)", (
     handle.stop();
     expect(stopServiceCalled).toBe(true);
     startSpy.mockRestore();
+  });
+
+  it("classifies native READ_SMS permission and cursor failures in syncBankSmsRange and startSmsIngestion", async () => {
+    registerDefaultTestAccounts();
+
+    const deniedSync = await syncBankSmsRange({
+      start: new Date(1700000000000),
+      includeStart: true,
+      end: new Date(1700000100000),
+      includeEnd: true,
+      ports: {
+        inboxReader: async () => {
+          const err = new Error("READ_SMS permission not granted");
+          (err as Error & { code?: string }).code = "ERR_SMS_PERMISSION_DENIED";
+          throw err;
+        },
+      },
+    });
+    expect(deniedSync.permissionDenied).toBe(true);
+    expect(deniedSync.errors).toBe(1);
+    expect(deniedSync.errorCode).toBe("PERMISSION_DENIED");
+    expect(deniedSync.errorMessage).toContain("SMS permission");
+
+    const cursorSync = await syncBankSmsRange({
+      start: new Date(1700000000000),
+      includeStart: true,
+      end: new Date(1700000100000),
+      includeEnd: true,
+      ports: {
+        inboxReader: async () => {
+          const err = new Error("SMS content resolver returned null cursor");
+          (err as Error & { code?: string }).code = "ERR_SMS_CURSOR_NULL";
+          throw err;
+        },
+      },
+    });
+    expect(cursorSync.permissionDenied).toBe(false);
+    expect(cursorSync.errors).toBe(1);
+    expect(cursorSync.errorCode).toBe("CURSOR_NULL");
+    expect(cursorSync.errorMessage).toContain("null cursor");
+
+    const failedStart = await startSmsIngestion({
+      subscribeAppState: false,
+      ports: {
+        smsListener: {
+          checkPermission: async () => {
+            throw new Error("Permission service unavailable");
+          },
+        },
+      },
+    });
+    expect(failedStart.granted).toBe(false);
+    expect(failedStart.errorMessage).toContain("Permission service unavailable");
   });
 });

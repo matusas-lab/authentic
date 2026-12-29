@@ -7,45 +7,54 @@
 
 import { batch } from "@legendapp/state";
 import {
+  type SmsMessage as ExpoSmsListenerMessage,
+  type SmsBackgroundTaskData,
   addSmsListener,
   checkSmsPermissionAsync,
   requestSmsPermissionAsync,
-  type SmsBackgroundTaskData,
-  type SmsMessage as ExpoSmsListenerMessage,
 } from "expo-sms-listener";
-import { AppState, Platform, type AppStateStatus } from "react-native";
+import { AppState, type AppStateStatus, Platform } from "react-native";
 import {
   type GetInboxSmsOptions,
   OrderBy,
   SmsColumn,
   SmsFilter,
   type SmsMessage,
+  type SmsReadErrorCode,
   Sort,
+  classifySmsReadFailure,
   getInboxSms,
   scanInboxSmsInBatches,
 } from "../../modules/sms-reader";
 import { CASH_CONSTANTS, buildAtmReference } from "../constants/cash_constants";
-import { logTransactionProviderDiagnostics } from "../utils/transaction_diagnostics";
 import type { Account } from "../models/account";
-import { flowForTransactionType } from "../models/auto_category_rule";
+import { resolveTransactionCounterparty } from "../models/auto_category_rule";
 import type { Bank } from "../models/bank";
 import { type FailedParse, createFailedParse } from "../models/failed_parse";
 import type { SmsPattern } from "../models/sms_pattern";
+import { nowIsoString } from "../models/_id";
 import {
   type Transaction,
   automaticOwnerAssignment,
   copyTransactionWith,
   createTransaction,
   hasManualOwnerAssignment,
+  manualOwnerAssignment,
   normalizeCategoryIds,
   resolvePrimaryCategoryId,
 } from "../models/transaction";
 import { createTransactionSourceSmsRecord } from "../models/transaction_source_sms";
+import { accountProvider$ } from "../providers/account_provider";
+import { autoCategoryRuleProvider$ } from "../providers/auto_category_rule_provider";
+import { businessProvider$ } from "../providers/business_provider";
+import type { BusinessMemberRole } from "../providers/notification_settings_provider";
+import { transactionProvider$ } from "../providers/transaction_provider";
 import {
   bindSmsSubscription,
   ensureCashAccount,
   getAccounts,
   getAccountsForBank,
+  getAllActiveBusinessAccounts,
   updateAccountBalanceFromSms,
 } from "../repositories/account_repository";
 import { findMatchingAutoCategoryRules } from "../repositories/auto_category_rule_repository";
@@ -57,13 +66,24 @@ import {
 import { addFailedParse } from "../repositories/failed_parse_repository";
 import { getMmkvStorage } from "../repositories/mmkv_persistence";
 import {
+  flushPendingRemoteSync,
+  isRealAuthenticatedBusinessId,
+} from "../repositories/supabase_remote_plugin";
+import {
+  deleteTransaction,
   getAllTransactions,
   getTransactionByReference,
   upsertTransaction,
 } from "../repositories/transaction_repository";
-import { saveTransactionSourceSms } from "../repositories/transaction_source_sms_repository";
+import {
+  deleteTransactionSourceSms,
+  isSmsFingerprintDismissed,
+  markSmsFingerprintDismissed,
+  saveTransactionSourceSms,
+} from "../repositories/transaction_source_sms_repository";
 import {
   accountHolderNameFromGreeting,
+  classifyUnmatchedBankSms,
   resolveSmsOwnershipWithSource,
 } from "../utils/account_identity";
 import {
@@ -84,8 +104,9 @@ import {
   hasSmsSourceIdentity,
   scopeSmsReference,
 } from "../utils/sms_transaction_source";
+import { logTransactionProviderDiagnostics } from "../utils/transaction_diagnostics";
 import { hasExactAmountAndBalanceDuplicate } from "../utils/transaction_duplicate_detector";
-import { getBanks } from "./bank_config_service";
+import { getBanks, getBanksCacheVersion } from "./bank_config_service";
 import {
   dismissTransactionNotification,
   ensureNotificationServiceInitialized,
@@ -99,7 +120,7 @@ import {
 import { cleanSmsText, debugSms, getPatterns } from "./sms_config_services";
 
 // ============================================================================
-// External Ports & Result Contracts (ADR 0004)
+// External Ports & outcome Contracts (ADR 0004)
 // ============================================================================
 
 export interface SmsListenerPort {
@@ -107,15 +128,16 @@ export interface SmsListenerPort {
   checkPermission?: () => Promise<{ granted: boolean }>;
   startService?: () => Promise<void>;
   stopService?: () => Promise<void>;
-  addListener?: (
-    callback: (message: ExpoSmsListenerMessage) => void,
-  ) => { remove: () => void };
+  addListener?: (callback: (message: ExpoSmsListenerMessage) => void) => {
+    remove: () => void;
+  };
 }
 
 export interface SmsNotifierPort {
   showTransactionNotification?: (params: {
     transaction: Transaction;
     bank: Bank | null;
+    memberRole?: BusinessMemberRole | string | null;
   }) => Promise<void> | void;
   dismissTransactionNotification?: (
     transaction: Transaction,
@@ -138,6 +160,7 @@ export interface SmsIngestionPorts {
   registeredAccounts?: readonly Account[];
   categories?: readonly CategoryLike[];
   platformOS?: string;
+  memberRole?: BusinessMemberRole | string | null;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -180,6 +203,8 @@ export function createParseResult(params: {
   };
 }
 
+export type TodaySmsSyncErrorCode = SmsReadErrorCode | "PARSE_ERROR";
+
 export interface TodaySmsSyncResult {
   readonly processed: number;
   readonly added: number;
@@ -189,6 +214,8 @@ export interface TodaySmsSyncResult {
   readonly errors: number;
   readonly permissionDenied: boolean;
   readonly hasBankMessages: boolean;
+  readonly errorCode: TodaySmsSyncErrorCode | null;
+  readonly errorMessage: string | null;
 }
 
 export function createTodaySmsSyncResult(
@@ -204,6 +231,8 @@ export function createTodaySmsSyncResult(
     errors: params.errors ?? 0,
     permissionDenied: params.permissionDenied ?? false,
     hasBankMessages: processed > 0,
+    errorCode: params.errorCode ?? null,
+    errorMessage: params.errorMessage ?? null,
   };
 }
 
@@ -213,12 +242,14 @@ export function createTodaySmsSyncResult(
 
 let _cachedBanks: Bank[] | null = null;
 let _cachedBanksLoadedWithRemoteFetch = false;
+let _cachedBanksVersion = -1;
 let _transactionNotificationTurn: Promise<void> = Promise.resolve();
 let _catchupInFlight: Promise<TodaySmsSyncResult> | null = null;
 
 const PREF_STORAGE_ID = "sms-service-preferences";
 const _atmCashCutoffPrefPrefix = "atm_cash_transfer_cutoff_iso_profile_";
 const _lastSmsCatchupPrefPrefix = "sms_last_catchup_epoch_ms_profile_";
+const _smsRecoverySincePrefPrefix = "authentic_sms_recovery_since_";
 const _dashenBankId = 4;
 const _canonicalInboxLookupAttempts = 3;
 const _canonicalInboxLookupDelayMs = 750;
@@ -295,6 +326,12 @@ export async function onBackgroundMessage(
   ports?: SmsIngestionPorts,
 ): Promise<Transaction | null> {
   try {
+    if (
+      !isRealAuthenticatedBusinessId(businessProvider$.activeBusinessId.peek())
+    ) {
+      return null;
+    }
+
     const address = message.originatingAddress;
     const body = message.body;
     if (!body || !address) {
@@ -326,7 +363,11 @@ export async function onBackgroundMessage(
       allowRemotePatternFetch: false,
       ...(ports ? { ports } : {}),
     });
-  } catch {
+  } catch (err) {
+    if (process.env.JEST_WORKER_ID === undefined) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[sms] background_message_failed message=${msg}`);
+    }
     return null;
   }
 }
@@ -349,7 +390,8 @@ export function registerIncomingSmsListener(options?: {
   }
 
   try {
-    const addListenerFn = options?.ports?.smsListener?.addListener ?? addSmsListener;
+    const addListenerFn =
+      options?.ports?.smsListener?.addListener ?? addSmsListener;
     _smsListenerSubscription = addListenerFn((msg) => {
       void handleForegroundMessage(msg, options);
     });
@@ -366,7 +408,7 @@ export function registerIncomingSmsListener(options?: {
 }
 
 export function registerAppStateCatchupListener(options?: {
-  onSyncCompleted?: (result: TodaySmsSyncResult) => void;
+  onSyncCompleted?: (outcome: TodaySmsSyncResult) => void;
   ports?: SmsIngestionPorts;
   appState?: AppStateLike;
 }): () => void {
@@ -383,9 +425,16 @@ export function registerAppStateCatchupListener(options?: {
     const promise = syncMissedBankSmsSinceLastCatchup(
       options?.ports ? { ports: options.ports } : undefined,
     )
-      .then((result) => {
-        options?.onSyncCompleted?.(result);
-        return result;
+      .then((outcome) => {
+        try {
+          options?.onSyncCompleted?.(outcome);
+        } catch (cbErr) {
+          if (process.env.JEST_WORKER_ID === undefined) {
+            const msg = cbErr instanceof Error ? cbErr.message : String(cbErr);
+            console.warn(`[sms] catchup_callback_failed message=${msg}`);
+          }
+        }
+        return outcome;
       })
       .finally(() => {
         if (_catchupInFlight === promise) {
@@ -396,13 +445,21 @@ export function registerAppStateCatchupListener(options?: {
     return promise;
   };
 
-  _appStateSubscription = appStateApi.addEventListener("change", (nextState) => {
-    const wasInactive = lastState !== "active";
-    lastState = nextState;
-    if (wasInactive && nextState === "active") {
-      void runCatchup();
-    }
-  });
+  _appStateSubscription = appStateApi.addEventListener(
+    "change",
+    (nextState) => {
+      const wasInactive = lastState !== "active";
+      lastState = nextState;
+      if (wasInactive && nextState === "active") {
+        void runCatchup().catch((err) => {
+          if (process.env.JEST_WORKER_ID === undefined) {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.warn(`[sms] app_state_catchup_failed message=${msg}`);
+          }
+        });
+      }
+    },
+  );
 
   return () => {
     if (_appStateSubscription) {
@@ -418,12 +475,18 @@ export function registerAppStateCatchupListener(options?: {
  */
 export async function startSmsIngestion(options?: {
   onTransactionSaved?: (transaction: Transaction) => void;
-  onCatchupCompleted?: (result: TodaySmsSyncResult) => void;
+  onCatchupCompleted?: (outcome: TodaySmsSyncResult) => void;
   requestPermission?: boolean;
   subscribeAppState?: boolean;
+  runInitialCatchup?: boolean;
   appState?: AppStateLike;
   ports?: SmsIngestionPorts;
-}): Promise<{ granted: boolean; stop: () => void }> {
+}): Promise<{
+  granted: boolean;
+  errorCode?: SmsReadErrorCode | null;
+  errorMessage?: string | null;
+  stop: () => void;
+}> {
   const ports = options?.ports;
   const checkPerm =
     ports?.smsListener?.checkPermission ?? checkSmsPermissionAsync;
@@ -433,6 +496,8 @@ export async function startSmsIngestion(options?: {
   const stopService = ports?.smsListener?.stopService;
 
   let isGranted = false;
+  let permissionErrorCode: SmsReadErrorCode | null = null;
+  let permissionErrorMessage: string | null = null;
   try {
     const current = await checkPerm();
     isGranted = Boolean(current?.granted);
@@ -440,13 +505,23 @@ export async function startSmsIngestion(options?: {
       const requested = await requestPerm();
       isGranted = Boolean(requested?.granted);
     }
-  } catch {
+    if (!isGranted) {
+      permissionErrorCode = "PERMISSION_DENIED";
+      permissionErrorMessage =
+        "SMS permission is required to listen for incoming bank messages.";
+    }
+  } catch (err) {
+    const classified = classifySmsReadFailure(err);
     isGranted = false;
+    permissionErrorCode = classified.code;
+    permissionErrorMessage = classified.message;
   }
 
   if (!isGranted) {
     return {
       granted: false,
+      errorCode: permissionErrorCode,
+      errorMessage: permissionErrorMessage,
       stop: () => {},
     };
   }
@@ -490,6 +565,17 @@ export async function startSmsIngestion(options?: {
           ...(options?.appState ? { appState: options.appState } : {}),
         });
 
+  if (options?.runInitialCatchup !== false) {
+    try {
+      const catchupOutcome = await syncMissedBankSmsSinceLastCatchup(
+        ports ? { ports } : undefined,
+      );
+      options?.onCatchupCompleted?.(catchupOutcome);
+    } catch {
+      // Non-fatal startup catch-up failure
+    }
+  }
+
   return {
     granted: true,
     stop: () => {
@@ -527,15 +613,19 @@ export async function handleForegroundMessage(
     const sourceSubscriptionId =
       "subscriptionId" in message ? (message.subscriptionId ?? null) : null;
 
-    const tx = await processMessage(message.body, message.originatingAddress, {
-      notifyUser: true,
-      messageDate: receivedAt,
-      sourceMessageId,
-      sourceSubscriptionId,
-      allowRemoteBankFetch: false,
-      allowRemotePatternFetch: false,
-      ...(options?.ports ? { ports: options.ports } : {}),
-    });
+    const tx = await processMessage(
+      message.body,
+      message.originatingAddress,
+      {
+        notifyUser: true,
+        messageDate: receivedAt,
+        sourceMessageId,
+        sourceSubscriptionId,
+        allowRemoteBankFetch: false,
+        allowRemotePatternFetch: false,
+        ...(options?.ports ? { ports: options.ports } : {}),
+      },
+    );
 
     if (tx != null) {
       const callback =
@@ -544,7 +634,11 @@ export async function handleForegroundMessage(
       logTransactionProviderDiagnostics();
     }
     return tx;
-  } catch {
+  } catch (err) {
+    if (process.env.JEST_WORKER_ID === undefined) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[sms] foreground_message_failed message=${msg}`);
+    }
     return null;
   }
 }
@@ -553,29 +647,66 @@ export async function handleForegroundMessage(
 // Historical & Catch-Up Inbox Sync
 // ============================================================================
 
-async function resolveSmsPermission(
-  options?: {
-    ports?: SmsIngestionPorts;
-    checkSmsPermission?: () => Promise<boolean>;
-  },
-): Promise<boolean> {
-  if (options?.checkSmsPermission) {
-    return options.checkSmsPermission();
+async function resolveSmsPermission(options?: {
+  ports?: SmsIngestionPorts;
+  checkSmsPermission?: () => Promise<boolean>;
+}): Promise<{
+  granted: boolean;
+  errorCode: SmsReadErrorCode | null;
+  errorMessage: string | null;
+}> {
+  try {
+    if (options?.checkSmsPermission) {
+      const granted = await options.checkSmsPermission();
+      return granted
+        ? { granted: true, errorCode: null, errorMessage: null }
+        : {
+            granted: false,
+            errorCode: "PERMISSION_DENIED",
+            errorMessage: "SMS permission is required to read bank messages.",
+          };
+    }
+    if (options?.ports?.smsListener?.checkPermission) {
+      const res = await options.ports.smsListener.checkPermission();
+      const granted = Boolean(res?.granted);
+      return granted
+        ? { granted: true, errorCode: null, errorMessage: null }
+        : {
+            granted: false,
+            errorCode: "PERMISSION_DENIED",
+            errorMessage: "SMS permission is required to read bank messages.",
+          };
+    }
+    return { granted: true, errorCode: null, errorMessage: null };
+  } catch (err) {
+    const classified = classifySmsReadFailure(err);
+    return {
+      granted: false,
+      errorCode: classified.code,
+      errorMessage: classified.message,
+    };
   }
-  if (options?.ports?.smsListener?.checkPermission) {
-    const res = await options.ports.smsListener.checkPermission();
-    return Boolean(res?.granted);
-  }
-  return true;
+}
+
+function permissionDeniedTodaySyncResult(perm: {
+  errorCode: TodaySmsSyncErrorCode | null;
+  errorMessage: string | null;
+}): TodaySmsSyncResult {
+  return createTodaySmsSyncResult({
+    permissionDenied: perm.errorCode === "PERMISSION_DENIED",
+    errors: perm.errorCode === "PERMISSION_DENIED" ? 0 : 1,
+    errorCode: perm.errorCode,
+    errorMessage: perm.errorMessage,
+  });
 }
 
 export async function syncTodayBankSms(options?: {
   ports?: SmsIngestionPorts;
   checkSmsPermission?: () => Promise<boolean>;
 }): Promise<TodaySmsSyncResult> {
-  const isGranted = await resolveSmsPermission(options);
-  if (!isGranted) {
-    return createTodaySmsSyncResult({ permissionDenied: true });
+  const perm = await resolveSmsPermission(options);
+  if (!perm.granted) {
+    return permissionDeniedTodaySyncResult(perm);
   }
 
   registerIncomingSmsListener(
@@ -585,7 +716,7 @@ export async function syncTodayBankSms(options?: {
   await getAtmCashTransferCutoff(nowFn);
 
   const scanEndedAt = nowFn();
-  const result = await syncBankSmsRange({
+  const outcome = await syncBankSmsRange({
     start: startOfDay(scanEndedAt),
     includeStart: true,
     end: scanEndedAt,
@@ -593,52 +724,100 @@ export async function syncTodayBankSms(options?: {
     ...(options?.ports ? { ports: options.ports } : {}),
   });
 
-  if (!result.permissionDenied && result.errors === 0) {
+  if (!outcome.permissionDenied && outcome.errors === 0) {
     await setLastSmsCatchupAt(scanEndedAt);
   }
 
-  return result;
+  return outcome;
 }
+
+let _inFlightCatchup: Promise<TodaySmsSyncResult> | null = null;
 
 export async function syncMissedBankSmsSinceLastCatchup(options?: {
   ports?: SmsIngestionPorts;
   checkSmsPermission?: () => Promise<boolean>;
 }): Promise<TodaySmsSyncResult> {
-  const platformOS = options?.ports?.platformOS ?? Platform.OS;
-  if (platformOS !== "android") {
-    return createTodaySmsSyncResult();
+  if (_inFlightCatchup && !options?.ports && !options?.checkSmsPermission) {
+    return _inFlightCatchup;
   }
 
-  const isGranted = await resolveSmsPermission(options);
-  if (!isGranted) {
-    return createTodaySmsSyncResult({ permissionDenied: true });
+  const run = async (): Promise<TodaySmsSyncResult> => {
+    const platformOS = options?.ports?.platformOS ?? Platform.OS;
+    if (platformOS !== "android") {
+      return createTodaySmsSyncResult();
+    }
+
+    const activeBusinessId = businessProvider$.activeBusinessId.peek();
+    if (
+      !options?.ports?.registeredAccounts &&
+      isRealAuthenticatedBusinessId(activeBusinessId) &&
+      !getAllActiveBusinessAccounts(activeBusinessId).some(
+        (account) => account.bank_id !== CASH_CONSTANTS.BANK_ID,
+      )
+    ) {
+      return createTodaySmsSyncResult();
+    }
+
+    const perm = await resolveSmsPermission(options);
+    if (!perm.granted) {
+      return permissionDeniedTodaySyncResult(perm);
+    }
+
+    const nowFn = options?.ports?.now ?? (() => new Date());
+    await getAtmCashTransferCutoff(nowFn);
+
+    const scanEndedAt = nowFn();
+    const todayStart = startOfDay(scanEndedAt);
+    const recoverySince = getSmsRecoverySince();
+    const lastCatchupAt = await getLastSmsCatchupAt();
+
+    const hasCursor =
+      lastCatchupAt != null &&
+      lastCatchupAt.getTime() >= todayStart.getTime() &&
+      lastCatchupAt.getTime() <= scanEndedAt.getTime();
+
+    const catchupStart =
+      recoverySince != null
+        ? new Date(
+            Math.min(
+              todayStart.getTime(),
+              recoverySince.getTime() - 60_000,
+            ),
+          )
+        : hasCursor
+          ? new Date(
+              Math.max(todayStart.getTime(), lastCatchupAt.getTime() - 60_000),
+            )
+          : todayStart;
+
+    const outcome = await syncBankSmsRange({
+      start: catchupStart,
+      includeStart: true,
+      end: scanEndedAt,
+      includeEnd: true,
+      ...(options?.ports ? { ports: options.ports } : {}),
+    });
+
+    if (!outcome.permissionDenied && outcome.errors === 0) {
+      await setLastSmsCatchupAt(scanEndedAt);
+      clearSmsRecoverySince();
+    }
+
+    if (outcome.added > 0) {
+      void flushPendingRemoteSync();
+    }
+
+    return outcome;
+  };
+
+  if (options?.ports || options?.checkSmsPermission) {
+    return run();
   }
 
-  const nowFn = options?.ports?.now ?? (() => new Date());
-  await getAtmCashTransferCutoff(nowFn);
-
-  const scanEndedAt = nowFn();
-  const todayStart = startOfDay(scanEndedAt);
-  const lastCatchupAt = await getLastSmsCatchupAt();
-
-  const hasCursor =
-    lastCatchupAt != null &&
-    lastCatchupAt.getTime() > todayStart.getTime() &&
-    lastCatchupAt.getTime() <= scanEndedAt.getTime();
-
-  const result = await syncBankSmsRange({
-    start: hasCursor ? lastCatchupAt : todayStart,
-    includeStart: !hasCursor,
-    end: scanEndedAt,
-    includeEnd: true,
-    ...(options?.ports ? { ports: options.ports } : {}),
+  _inFlightCatchup = run().finally(() => {
+    _inFlightCatchup = null;
   });
-
-  if (!result.permissionDenied && result.errors === 0) {
-    await setLastSmsCatchupAt(scanEndedAt);
-  }
-
-  return result;
+  return _inFlightCatchup;
 }
 
 export async function syncBankSmsRange({
@@ -664,8 +843,17 @@ export async function syncBankSmsRange({
     ? startFilter.and(SmsColumn.DATE).lessThanOrEqualTo(upperBound)
     : startFilter.and(SmsColumn.DATE).lessThan(upperBound);
 
+  let processed = 0;
+  let added = 0;
+  let duplicates = 0;
+  let noPattern = 0;
+  let skipped = 0;
+  let errors = 0;
+  let firstErrorCode: TodaySmsSyncErrorCode | null = null;
+  let firstErrorMessage: string | null = null;
+
   try {
-    const messages = await scanInboxSmsInBatches({
+    await scanInboxSmsInBatches({
       columns: [
         SmsColumn.ID,
         SmsColumn.ADDRESS,
@@ -676,17 +864,55 @@ export async function syncBankSmsRange({
       filter,
       sortOrder: [new OrderBy(SmsColumn.DATE, Sort.DESC)],
       batchSize: 50,
+      collectResults: false,
       ...(ports?.inboxReader ? { reader: ports.inboxReader } : {}),
+      onBatch: async (batch) => {
+        const batchResult = await processInboxMessages(
+          batch,
+          ports ? { ports } : undefined,
+        );
+        processed += batchResult.processed;
+        added += batchResult.added;
+        duplicates += batchResult.duplicates;
+        noPattern += batchResult.noPattern;
+        skipped += batchResult.skipped;
+        errors += batchResult.errors;
+        if (batchResult.errorMessage && !firstErrorMessage) {
+          firstErrorCode = batchResult.errorCode;
+          firstErrorMessage = batchResult.errorMessage;
+        }
+      },
     });
 
-    const syncResult = await processInboxMessages(
-      messages,
-      ports ? { ports } : undefined,
-    );
     logTransactionProviderDiagnostics();
-    return syncResult;
-  } catch {
-    return createTodaySmsSyncResult({ errors: 1 });
+    return createTodaySmsSyncResult({
+      processed,
+      added,
+      duplicates,
+      noPattern,
+      skipped,
+      errors,
+      errorCode: firstErrorCode,
+      errorMessage: firstErrorMessage,
+    });
+  } catch (err) {
+    const classified = classifySmsReadFailure(err);
+    if (process.env.JEST_WORKER_ID === undefined) {
+      console.warn(
+        `[sms] sync_range_failed code=${classified.code} message=${classified.message}`,
+      );
+    }
+    return createTodaySmsSyncResult({
+      processed,
+      added,
+      duplicates,
+      noPattern,
+      skipped,
+      errors: errors + 1,
+      permissionDenied: classified.permissionDenied,
+      errorCode: classified.code,
+      errorMessage: classified.message,
+    });
   }
 }
 
@@ -702,6 +928,7 @@ export async function processInboxMessages(
   let noPattern = 0;
   let skipped = 0;
   let errors = 0;
+  let firstErrorMessage: string | null = null;
 
   for (const message of messages) {
     const body = message.body;
@@ -728,7 +955,7 @@ export async function processInboxMessages(
     const sourceMessageId = normalizeMessageId(message.id);
 
     try {
-      const result = await processMessageInternal(body, address, {
+      const outcome = await processMessageInternal(body, address, {
         messageDate,
         sourceMessageId,
         sourceSubscriptionId: message.subscriptionId ?? null,
@@ -739,7 +966,7 @@ export async function processInboxMessages(
         ...(options?.ports ? { ports: options.ports } : {}),
       });
 
-      switch (result.status) {
+      switch (outcome.status) {
         case ParseStatus.success:
           added++;
           break;
@@ -754,8 +981,17 @@ export async function processInboxMessages(
           skipped++;
           break;
       }
-    } catch {
+    } catch (err) {
       errors++;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!firstErrorMessage) {
+        firstErrorMessage = msg;
+      }
+      if (process.env.JEST_WORKER_ID === undefined) {
+        console.warn(
+          `[sms] inbox_message_failed sender=${address} message=${msg}`,
+        );
+      }
     }
   }
 
@@ -766,6 +1002,8 @@ export async function processInboxMessages(
     noPattern,
     skipped,
     errors,
+    errorCode: errors > 0 ? "PARSE_ERROR" : null,
+    errorMessage: firstErrorMessage,
   });
 }
 
@@ -781,12 +1019,15 @@ async function resolveBanks(options?: {
   if (options?.config?.getBanks) {
     return options.config.getBanks({ allowRemoteFetch });
   }
+  const currentVersion = getBanksCacheVersion();
   if (
     _cachedBanks == null ||
+    _cachedBanksVersion !== currentVersion ||
     (allowRemoteFetch && !_cachedBanksLoadedWithRemoteFetch)
   ) {
     _cachedBanks = await getBanks({ allowRemoteFetch });
     _cachedBanksLoadedWithRemoteFetch = allowRemoteFetch;
+    _cachedBanksVersion = currentVersion;
   }
   return _cachedBanks ?? [];
 }
@@ -1060,7 +1301,9 @@ export async function findCanonicalInboxCopy({
 }): Promise<SmsMessage | null> {
   const nowMs = (ports?.now ?? (() => new Date()))().getTime();
   const anchor = messageDate ?? new Date(nowMs);
-  const lowerBound = (anchor.getTime() - _canonicalInboxLookupWindowMs).toString();
+  const lowerBound = (
+    anchor.getTime() - _canonicalInboxLookupWindowMs
+  ).toString();
   const upperBound = (nowMs + _canonicalInboxLookupFutureSlackMs).toString();
 
   const filter = SmsFilter.where(SmsColumn.DATE)
@@ -1152,7 +1395,7 @@ export async function retryCanonicalInboxCopy({
         ? new Date(inboxMessage.timestamp)
         : messageDate;
 
-    const result = await processMessageInternal(
+    const outcome = await processMessageInternal(
       inboxMessage.body,
       inboxMessage.originatingAddress,
       {
@@ -1170,20 +1413,17 @@ export async function retryCanonicalInboxCopy({
     );
 
     if (
-      result.status === ParseStatus.success ||
-      result.status === ParseStatus.duplicate
+      outcome.status === ParseStatus.success ||
+      outcome.status === ParseStatus.duplicate
     ) {
-      return result;
+      return outcome;
     }
   }
 
   return null;
 }
 
-export function bankById(
-  banks: readonly Bank[],
-  bankId: number,
-): Bank | null {
+export function bankById(banks: readonly Bank[], bankId: number): Bank | null {
   for (const bank of banks) {
     if (bank.id === bankId) return bank;
   }
@@ -1325,18 +1565,110 @@ export async function lastSmsCatchupPrefKey(): Promise<string> {
   return `${_lastSmsCatchupPrefPrefix}${activeId}`;
 }
 
-export async function getLastSmsCatchupAt(): Promise<Date | null> {
-  const key = await lastSmsCatchupPrefKey();
-  const raw = getPreferencesStorage().getString(key);
+function readEpochTimestampPref(
+  prefix: string,
+  businessId?: string | null,
+): Date | null {
+  const activeId = resolveCatchupBusinessId(businessId);
+  const raw = getPreferencesStorage().getString(`${prefix}${activeId}`);
   if (!raw) return null;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) return null;
   return new Date(parsed);
 }
 
+export async function getLastSmsCatchupAt(): Promise<Date | null> {
+  return readEpochTimestampPref(_lastSmsCatchupPrefPrefix);
+}
+
 export async function setLastSmsCatchupAt(time: Date): Promise<void> {
   const key = await lastSmsCatchupPrefKey();
   getPreferencesStorage().set(key, String(time.getTime()));
+}
+
+function resolveCatchupBusinessId(businessId?: string | null): string {
+  return (
+    businessId ??
+    getActiveBusiness()?.id ??
+    businessProvider$.activeBusinessId.peek() ??
+    "default"
+  );
+}
+
+/**
+ * Clears the persisted SMS catch-up cursor for `businessId` (or the active
+ * business) so re-signing in re-scans inbox SMS that were parsed
+ * offline before sign-out wiped local MMKV state.
+ */
+export function clearLastSmsCatchupAt(businessId?: string | null): void {
+  const activeId = resolveCatchupBusinessId(businessId);
+  getPreferencesStorage().remove(`${_lastSmsCatchupPrefPrefix}${activeId}`);
+}
+
+/**
+ * Returns the persisted sign-out recovery timestamp for `businessId` (or the
+ * active business), if any.
+ */
+export function getSmsRecoverySince(businessId?: string | null): Date | null {
+  return readEpochTimestampPref(_smsRecoverySincePrefPrefix, businessId);
+}
+
+/**
+ * Clears the persisted sign-out recovery timestamp once an error-free SMS
+ * catch-up scan has completed.
+ */
+export function clearSmsRecoverySince(businessId?: string | null): void {
+  const activeId = resolveCatchupBusinessId(businessId);
+  getPreferencesStorage().remove(`${_smsRecoverySincePrefPrefix}${activeId}`);
+}
+
+/**
+ * Records the earliest timestamp from which SMS inbox recovery should scan
+ * when the user signs back in, covering both the sign-out window and any
+ * pending/unassigned local transactions before sign-out wipes local state.
+ */
+export function recordSmsRecoverySinceOnSignOut(
+  businessId?: string | null,
+  fallbackTime: Date = new Date(),
+): Date {
+  const activeId = resolveCatchupBusinessId(businessId);
+  const prefs = getPreferencesStorage();
+  let earliestMs = fallbackTime.getTime();
+
+  const considerEpochMs = (candidateMs: number) => {
+    if (Number.isFinite(candidateMs) && candidateMs > 0 && candidateMs < earliestMs) {
+      earliestMs = candidateMs;
+    }
+  };
+
+  const existingRecoveryRaw = prefs.getString(
+    `${_smsRecoverySincePrefPrefix}${activeId}`,
+  );
+  if (existingRecoveryRaw) {
+    considerEpochMs(Number(existingRecoveryRaw));
+  }
+
+  const lastCatchupRaw = prefs.getString(
+    `${_lastSmsCatchupPrefPrefix}${activeId}`,
+  );
+  if (lastCatchupRaw) {
+    considerEpochMs(Number(lastCatchupRaw));
+  }
+
+  const txById = transactionProvider$.byId.peek() ?? {};
+  for (const tx of Object.values(txById)) {
+    if (!tx) continue;
+    if (tx.business_id != null && tx.business_id !== activeId) continue;
+    if (tx.status === "PENDING" || tx.account_id == null) {
+      const iso = tx.transaction_at ?? tx.captured_at;
+      if (iso) {
+        considerEpochMs(Date.parse(iso));
+      }
+    }
+  }
+
+  prefs.set(`${_smsRecoverySincePrefPrefix}${activeId}`, String(earliestMs));
+  return new Date(earliestMs);
 }
 
 export function isDashenExactDuplicate(
@@ -1485,10 +1817,17 @@ export async function showTransactionNotificationUnlessSelfTransfer(
       // Proceed to dispatch notification if self-transfer check fails
     }
 
+    const payload = {
+      transaction,
+      bank,
+      ...(ports?.memberRole !== undefined
+        ? { memberRole: ports.memberRole }
+        : {}),
+    };
     if (ports?.notifier?.showTransactionNotification) {
-      await ports.notifier.showTransactionNotification({ transaction, bank });
+      await ports.notifier.showTransactionNotification(payload);
     } else {
-      await showTransactionNotification({ transaction, bank });
+      await showTransactionNotification(payload);
     }
   } finally {
     resolveCurrentTurn!();
@@ -1501,23 +1840,11 @@ function resolveAutoCategorySelection(params: {
   receiver: string | null;
   creditor: string | null;
 }): { primaryCategoryId: string | null; categoryIds: string[] | null } {
-  const clean = (value: string | null): string | null => {
-    const trimmed = value?.trim();
-    if (!trimmed) return null;
-    return trimmed.replace(/\s+/g, " ");
-  };
-
-  const receiver = clean(params.receiver);
-  const creditor = clean(params.creditor);
-  const isCredit = (params.type ?? "").trim().toUpperCase() === "CREDIT";
-  const counterparty = isCredit
-    ? (creditor ?? receiver)
-    : (receiver ?? creditor);
+  const { counterparty, flow } = resolveTransactionCounterparty(params);
   if (!counterparty) {
     return { primaryCategoryId: null, categoryIds: null };
   }
 
-  const flow = flowForTransactionType(params.type);
   const rules = findMatchingAutoCategoryRules({
     business_id: params.businessId,
     counterparty,
@@ -1627,7 +1954,7 @@ export async function processMessage(
     }
   }
 
-  const result = await processMessageInternal(effectiveBody, effectiveSender, {
+  const outcome = await processMessageInternal(effectiveBody, effectiveSender, {
     messageDate: effectiveDate,
     sourceMessageId: effectiveMessageId,
     sourceSubscriptionId: effectiveSubscriptionId,
@@ -1640,7 +1967,7 @@ export async function processMessage(
     ...(ports ? { ports } : {}),
   });
 
-  return result.transaction ?? null;
+  return outcome.transaction ?? null;
 }
 
 export async function retryFailedParse(
@@ -1731,10 +2058,7 @@ export async function processMessageInternal(
 
   const registeredAccounts =
     ports?.registeredAccounts ??
-    getAccounts({
-      businessId: activeBusiness.id,
-      branchId: activeBranch.id,
-    });
+    getAllActiveBusinessAccounts(activeBusiness.id);
   const hasRegisteredAccount = await hasRegisteredAccountForBank(
     bank.id,
     registeredAccounts,
@@ -1821,11 +2145,14 @@ export async function processMessageInternal(
   const ownershipBank =
     parsedBankId === bank.id ? bank : bankById(banks, parsedBankId);
 
-  let resolvedOwnership: ReturnType<typeof resolveSmsOwnershipWithSource> = null;
-  if (ownershipBank != null && registeredAccounts.length > 0) {
-    const bankAccounts = registeredAccounts.filter(
-      (account) => account.bank_id === parsedBankId,
-    );
+  const bankAccounts =
+    ownershipBank != null
+      ? registeredAccounts.filter((account) => account.bank_id === parsedBankId)
+      : [];
+
+  let resolvedOwnership: ReturnType<typeof resolveSmsOwnershipWithSource> =
+    null;
+  if (ownershipBank != null && bankAccounts.length > 0) {
     resolvedOwnership = resolveSmsOwnershipWithSource({
       bank: ownershipBank,
       accounts: bankAccounts,
@@ -1854,6 +2181,21 @@ export async function processMessageInternal(
   }
   const resolvedOwner = resolvedOwnership?.account ?? null;
 
+  if (resolvedOwner == null && ownershipBank != null) {
+    const unmatchedKind = classifyUnmatchedBankSms({
+      bank: ownershipBank,
+      accounts: bankAccounts,
+      messageBody,
+      parsedAccountNumber: details.accountNumber ?? null,
+    });
+    if (unmatchedKind === "explicit_mismatch") {
+      return createParseResult({
+        status: ParseStatus.unregisteredBank,
+        reason: "SMS account number does not match any registered account",
+      });
+    }
+  }
+
   const smsSource = createSmsTransactionSourceFromParts({
     bankId: parsedBankId,
     ...(sourceMessageId != null ? { messageId: sourceMessageId } : {}),
@@ -1871,7 +2213,8 @@ export async function processMessageInternal(
 
   const effectiveNow = (ports?.now ?? (() => new Date()))();
   const capturedAtIso = effectiveNow.toISOString();
-  const smsReceivedAtIso = messageDate != null ? messageDate.toISOString() : null;
+  const smsReceivedAtIso =
+    messageDate != null ? messageDate.toISOString() : null;
   const transactionAtIso =
     messageDate != null ? messageDate.toISOString() : details.time;
   const transactionTimeInferred =
@@ -1880,6 +2223,13 @@ export async function processMessageInternal(
   const sourceFingerprint =
     smsSource.sourceFingerprint ??
     `sms|fallback|${parsedBankId}|${scopedReference ?? capturedAtIso}`;
+
+  if (isSmsFingerprintDismissed(sourceFingerprint)) {
+    return createParseResult({
+      status: ParseStatus.duplicate,
+      reason: "Dismissed unassigned SMS",
+    });
+  }
 
   // 6. 3-Stage Deduplication against real MMKV v4 transactions
   const existingTx = getAllTransactions(activeBusiness.id);
@@ -2026,18 +2376,21 @@ export async function processMessageInternal(
   }
 
   // 7. Auto-Categorization & Canonical Transaction Build
-  const autoCategories = skipAutoCategorization
-    ? { primaryCategoryId: null, categoryIds: null }
-    : resolveAutoCategorySelection({
-        businessId: activeBusiness.id,
-        type: details.type,
-        receiver: details.receiver ?? null,
-        creditor: details.creditor ?? null,
-      });
+  const autoCategorizationEnabled =
+    autoCategoryRuleProvider$.enabled.peek() !== false;
+  const autoCategories =
+    skipAutoCategorization || !autoCategorizationEnabled
+      ? { primaryCategoryId: null, categoryIds: null }
+      : resolveAutoCategorySelection({
+          businessId: activeBusiness.id,
+          type: details.type,
+          receiver: details.receiver ?? null,
+          creditor: details.creditor ?? null,
+        });
 
   const newTx = createTransaction({
     business_id: activeBusiness.id,
-    branch_id: activeBranch.id,
+    branch_id: resolvedOwner?.branch_id ?? activeBranch.id,
     account_id: resolvedOwner?.id ?? null,
     bank_id: parsedBankId,
     amount: details.amount ?? 0,
@@ -2122,4 +2475,62 @@ export async function processMessageInternal(
   });
 }
 
+/**
+ * Assigns an Unassigned Transaction (`account_id: null`) to a registered Account
+ * of the active Business (`owner_assignment_source = 'manual'`).
+ */
+export function assignUnassignedTransaction(params: {
+  transactionId: string;
+  accountId: string;
+}): Transaction | null {
+  const tx = transactionProvider$.byId[params.transactionId].peek();
+  const account = accountProvider$.byId[params.accountId].peek();
+  if (
+    !tx ||
+    !account ||
+    tx.business_id !== account.business_id ||
+    tx.bank_id !== account.bank_id
+  ) {
+    return null;
+  }
 
+  const updated = copyTransactionWith(tx, {
+    account_id: account.id,
+    branch_id: account.branch_id ?? tx.branch_id,
+    owner_account_number: account.account_number_masked,
+    owner_assignment_source: manualOwnerAssignment,
+    updated_at: nowIsoString(),
+  });
+  batch(() => {
+    upsertTransaction(updated);
+    if (
+      updated.current_balance != null &&
+      Number.isFinite(updated.current_balance)
+    ) {
+      updateAccountBalanceFromSms({
+        accountId: account.id,
+        balance: updated.current_balance,
+        balanceUpdatedAt: updated.transaction_at ?? updated.captured_at,
+      });
+    }
+  });
+  return updated;
+}
+
+/**
+ * Dismisses an Unassigned Transaction as non-business, retaining its
+ * `source_fingerprint` locally so inbox catch-up never re-prompts for it.
+ */
+export function dismissUnassignedTransaction(transactionId: string): boolean {
+  const tx = transactionProvider$.byId[transactionId].peek();
+  if (!tx) return false;
+
+  batch(() => {
+    markSmsFingerprintDismissed(tx.source_fingerprint);
+    if (tx.reference) {
+      deleteTransactionSourceSms(tx.reference);
+    }
+    deleteTransaction(tx.id);
+  });
+  return true;
+}

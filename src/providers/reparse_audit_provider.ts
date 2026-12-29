@@ -6,11 +6,12 @@ export interface AccountReparseAuditSummary {
   readonly selectionLabel: string;
   readonly selectionCount: number;
   readonly completedAt: string;
-  readonly result: AccountTransactionReparseResult;
+  readonly outcome: AccountTransactionReparseResult;
 }
 
-export const lastReparseResult$ =
-  observable<AccountReparseAuditSummary | null>(null);
+export const lastReparseResult$ = observable<AccountReparseAuditSummary | null>(
+  null,
+);
 
 export function setLastReparseResult(
   summary: AccountReparseAuditSummary | null,
