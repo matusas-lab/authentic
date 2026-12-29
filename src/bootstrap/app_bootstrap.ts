@@ -1,20 +1,50 @@
+import { supabase } from "@/lib/supabase";
 import { configureObservablePersistence } from "@legendapp/state/persist";
-import { initializeDefaultBusinessContext } from "../repositories/business_repository";
-import { ObservablePersistMMKVv4 } from "../repositories/mmkv_persistence";
+import { businessProvider$ } from "../providers/business_provider";
+import { clearPreauthDevSeedData } from "../repositories/business_repository";
+import { ensureDefaultCategories } from "../repositories/category_repository";
+import {
+  ObservablePersistMMKVv4,
+  verifyCoreStorageReady,
+} from "../repositories/mmkv_persistence";
+import { isRealAuthenticatedBusinessId } from "../repositories/supabase_remote_plugin";
+import {
+  businessContextBridgeState$,
+  restoreActiveBusinessContext,
+} from "../services/business_context_bridge";
+import { syncCatalogs } from "../services/catalog_sync_service";
+import {
+  formatStartupDiagnosticReport,
+  recordDiagnostic,
+} from "../utils/device_diagnostics";
 
 export type BootstrapPhase =
   | "preparing"
   | "loadingEnvironment"
   | "openingDatabase"
+  | "authenticating"
   | "initializingBusiness"
   | "initializingServices"
   | "schedulingBackgroundWork"
   | "ready";
 
+export type BootstrapAuthStatus =
+  | "unauthenticated"
+  | "needs_onboarding"
+  | "authenticated"
+  | "offline_no_cache";
+
+export interface BootstrapResult {
+  authState: BootstrapAuthStatus;
+  businessId: string | null;
+  branchId: string | null;
+}
+
 const PHASE_LABELS: Record<BootstrapPhase, string> = {
   preparing: "Preparing your finances...",
   loadingEnvironment: "Loading your settings...",
   openingDatabase: "Updating your finances...",
+  authenticating: "Checking your account...",
   initializingBusiness: "Preparing your business...",
   initializingServices: "Starting Authentic...",
   schedulingBackgroundWork: "Finishing up...",
@@ -25,6 +55,7 @@ const PHASE_DIAGNOSTIC_CODES: Record<BootstrapPhase, string> = {
   preparing: "PREPARE",
   loadingEnvironment: "ENVIRONMENT",
   openingDatabase: "DATABASE",
+  authenticating: "AUTH",
   initializingBusiness: "BUSINESS",
   initializingServices: "SERVICES",
   schedulingBackgroundWork: "SCHEDULERS",
@@ -37,6 +68,63 @@ export function getBootstrapPhaseLabel(phase: BootstrapPhase): string {
 
 export function getBootstrapPhaseDiagnosticCode(phase: BootstrapPhase): string {
   return PHASE_DIAGNOSTIC_CODES[phase];
+}
+
+export type BootstrapFailureCategory =
+  | "storage-full"
+  | "database-locked"
+  | "schema-mismatch"
+  | "database-corrupt"
+  | "read-only"
+  | "plugin-unavailable"
+  | "unknown";
+
+const BOOTSTRAP_SUMMARY_BY_CATEGORY: Record<BootstrapFailureCategory, string> =
+  {
+    "storage-full":
+      "There may not be enough free storage to finish updating the local database.",
+    "database-locked":
+      "The local database is temporarily busy. Closing other Authentic tasks and retrying may help.",
+    "schema-mismatch":
+      "The local database structure could not be updated safely.",
+    "database-corrupt": "The local database could not be read reliably.",
+    "read-only": "Authentic could not write the update to local storage.",
+    "plugin-unavailable": "A required device storage service was unavailable.",
+    unknown: "Authentic could not finish preparing local storage.",
+  };
+
+const BOOTSTRAP_CATEGORY_RULES: readonly {
+  readonly category: BootstrapFailureCategory;
+  readonly tokens: readonly string[];
+}[] = [
+  { category: "storage-full", tokens: ["full", "space", "enospc"] },
+  { category: "database-locked", tokens: ["locked", "busy"] },
+  {
+    category: "schema-mismatch",
+    tokens: ["schema", "no such table", "duplicate column", "constraint"],
+  },
+  {
+    category: "database-corrupt",
+    tokens: ["corrupt", "json", "unexpected end", "notadb"],
+  },
+  { category: "read-only", tokens: ["read-only", "readonly"] },
+  {
+    category: "plugin-unavailable",
+    tokens: ["unavailable", "missing", "plugin"],
+  },
+];
+
+function classifyBootstrapError(error: unknown): BootstrapFailureCategory {
+  const msg =
+    error instanceof Error
+      ? error.message.toLowerCase()
+      : String(error).toLowerCase();
+  for (const rule of BOOTSTRAP_CATEGORY_RULES) {
+    if (rule.tokens.some((token) => msg.includes(token))) {
+      return rule.category;
+    }
+  }
+  return "unknown";
 }
 
 export class BootstrapFailure extends Error {
@@ -58,41 +146,22 @@ export class BootstrapFailure extends Error {
     this.reference = this.occurredAt.getTime().toString(36).toUpperCase();
   }
 
+  get category(): BootstrapFailureCategory {
+    return classifyBootstrapError(this.error);
+  }
+
   get safeSummary(): string {
-    const msg =
-      this.error instanceof Error
-        ? this.error.message.toLowerCase()
-        : String(this.error).toLowerCase();
-    if (msg.includes("full") || msg.includes("space")) {
-      return "There may not be enough free storage to finish updating the local database.";
-    }
-    if (msg.includes("read-only") || msg.includes("readonly")) {
-      return "Authentic could not write the update to local storage.";
-    }
-    if (msg.includes("unavailable") || msg.includes("missing")) {
-      return "A required device storage service was unavailable.";
-    }
-    return "Authentic could not finish preparing local storage.";
+    return BOOTSTRAP_SUMMARY_BY_CATEGORY[this.category];
   }
 
   get diagnosticDetails(): string {
-    const errorType =
-      this.error instanceof Error ? this.error.name : typeof this.error;
-    const stack =
-      this.error instanceof Error && this.error.stack
-        ? this.error.stack.split("\n").slice(0, 8).join("\n")
-        : "";
-    const lines = [
-      "Authentic startup diagnostic",
-      `Reference: ${this.reference}`,
-      `Time (UTC): ${this.occurredAt.toISOString()}`,
-      `Phase: ${getBootstrapPhaseDiagnosticCode(this.phase)}`,
-      `Error type: ${errorType}`,
-    ];
-    if (stack) {
-      lines.push("", "Stack:", stack);
-    }
-    return lines.join("\n");
+    return formatStartupDiagnosticReport({
+      reference: this.reference,
+      occurredAt: this.occurredAt,
+      phaseCode: getBootstrapPhaseDiagnosticCode(this.phase),
+      category: this.category,
+      error: this.error,
+    });
   }
 }
 
@@ -105,10 +174,21 @@ export async function runCritical(params: {
   try {
     await params.task();
   } catch (error) {
-    if (error instanceof BootstrapFailure) {
-      throw error;
-    }
-    throw new BootstrapFailure({ phase: params.phase, error });
+    const wrapped =
+      error instanceof BootstrapFailure
+        ? error
+        : new BootstrapFailure({ phase: params.phase, error });
+    recordDiagnostic({
+      category: "bootstrap",
+      severity: "error",
+      code: `CRITICAL_${getBootstrapPhaseDiagnosticCode(params.phase)}`,
+      error: wrapped.error,
+      context: {
+        phase: params.phase,
+        reference: wrapped.reference,
+      },
+    });
+    throw wrapped;
   }
 }
 
@@ -127,7 +207,10 @@ export async function runNonFatal(params: {
       Promise.resolve().then(() => params.task()),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () => reject(new Error(`Non-fatal bootstrap step timed out (${timeoutMs}ms)`)),
+          () =>
+            reject(
+              new Error(`Non-fatal bootstrap step timed out (${timeoutMs}ms)`),
+            ),
           timeoutMs,
         );
       }),
@@ -135,9 +218,15 @@ export async function runNonFatal(params: {
     return true;
   } catch (error) {
     const errorType = error instanceof Error ? error.name : typeof error;
-    console.warn(
-      `startup_nonfatal phase=${getBootstrapPhaseDiagnosticCode(params.phase)} error_type=${errorType}`,
-    );
+    const phaseCode = getBootstrapPhaseDiagnosticCode(params.phase);
+    recordDiagnostic({
+      category: "bootstrap",
+      severity: "warn",
+      code: `NONFATAL_${phaseCode}`,
+      error,
+      context: { phase: params.phase },
+    });
+    console.warn(`startup_nonfatal phase=${phaseCode} error_type=${errorType}`);
     return false;
   } finally {
     if (timer !== undefined) {
@@ -154,25 +243,56 @@ export function bootstrapCoreStorage(): void {
   configureObservablePersistence({
     pluginLocal: ObservablePersistMMKVv4,
   });
+  verifyCoreStorageReady();
 }
 
 export interface BootstrapAppOptions {
   onPhaseChanged: (phase: BootstrapPhase) => void;
   initEnvironment?: () => Promise<void> | void;
   initStorage?: () => Promise<void> | void;
+  initAuth?: () => Promise<BootstrapAuthStatus | void> | BootstrapAuthStatus | void;
   initBusiness?: () => Promise<void> | void;
   initServices?: () => Promise<void> | void;
   scheduleBackgroundWork?: () => Promise<void> | void;
+}
+
+async function defaultInitAuth(): Promise<BootstrapAuthStatus> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  if (!session) {
+    clearPreauthDevSeedData();
+    businessContextBridgeState$.set({
+      status: "signed_out",
+      needsOnboarding: false,
+      lastError: null,
+    });
+    return "unauthenticated";
+  }
+
+  const restored = await restoreActiveBusinessContext();
+  if (restored.status === "restored") {
+    return "authenticated";
+  }
+  if (restored.status === "needs_onboarding") {
+    return "needs_onboarding";
+  }
+  if (restored.status === "offline_no_cache") {
+    return "offline_no_cache";
+  }
+  return "unauthenticated";
 }
 
 export async function bootstrapApp({
   onPhaseChanged,
   initEnvironment,
   initStorage,
+  initAuth,
   initBusiness,
   initServices,
   scheduleBackgroundWork,
-}: BootstrapAppOptions): Promise<void> {
+}: BootstrapAppOptions): Promise<BootstrapResult> {
   await runNonFatal({
     phase: "loadingEnvironment",
     onPhaseChanged,
@@ -188,19 +308,49 @@ export async function bootstrapApp({
     },
   });
 
-  await runCritical({
-    phase: "initializingBusiness",
+  let authState: BootstrapAuthStatus = "unauthenticated" as BootstrapAuthStatus;
+  await runNonFatal({
+    phase: "authenticating",
     onPhaseChanged,
     task: async () => {
-      initializeDefaultBusinessContext();
-      await initBusiness?.();
+      if (initAuth) {
+        const customResult = await initAuth();
+        if (customResult) {
+          authState = customResult;
+        } else {
+          authState = isRealAuthenticatedBusinessId(
+            businessProvider$.activeBusinessId.peek(),
+          )
+            ? "authenticated"
+            : "unauthenticated";
+        }
+        return;
+      }
+      authState = await defaultInitAuth();
     },
   });
+
+  if (authState === "authenticated") {
+    await runCritical({
+      phase: "initializingBusiness",
+      onPhaseChanged,
+      task: async () => {
+        const activeBusinessId = businessProvider$.activeBusinessId.peek();
+        if (isRealAuthenticatedBusinessId(activeBusinessId)) {
+          ensureDefaultCategories(activeBusinessId);
+        }
+        await initBusiness?.();
+      },
+    });
+  }
 
   await runNonFatal({
     phase: "initializingServices",
     onPhaseChanged,
-    task: () => initServices?.(),
+    task: async () => {
+      await syncCatalogs({ timeoutMs: 8_000 });
+      await initServices?.();
+    },
   });
 
   await runNonFatal({
@@ -210,4 +360,10 @@ export async function bootstrapApp({
   });
 
   onPhaseChanged("ready");
+
+  return {
+    authState,
+    businessId: businessProvider$.activeBusinessId.peek(),
+    branchId: businessProvider$.activeBranchId.peek(),
+  };
 }
