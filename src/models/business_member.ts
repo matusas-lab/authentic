@@ -1,0 +1,155 @@
+import { z } from "zod";
+import type {
+  Tables,
+  TablesInsert,
+  TablesUpdate,
+} from "../lib/supabase/database.types";
+
+export type BusinessMember = Tables<"business_members">;
+export type BusinessMemberInsert = TablesInsert<"business_members">;
+export type BusinessMemberUpdate = TablesUpdate<"business_members">;
+
+export const TRANSACTION_VISIBILITY_WINDOWS = [
+  "1_day",
+  "1_week",
+  "1_month",
+  "3_months",
+  "6_months",
+  "1_year",
+  "lifetime",
+] as const;
+
+export type TransactionVisibilityWindow =
+  (typeof TRANSACTION_VISIBILITY_WINDOWS)[number];
+
+export const transactionVisibilityWindowSchema = z.enum(
+  TRANSACTION_VISIBILITY_WINDOWS,
+);
+
+const TRANSACTION_VISIBILITY_WINDOW_LABELS: Record<
+  TransactionVisibilityWindow,
+  string
+> = {
+  "1_day": "Today (1 day)",
+  "1_week": "Last 7 days",
+  "1_month": "Last 30 days",
+  "3_months": "Last 3 months",
+  "6_months": "Last 6 months",
+  "1_year": "Last 1 year",
+  lifetime: "Lifetime",
+};
+
+export function getTransactionVisibilityWindowLabel(
+  window: TransactionVisibilityWindow,
+): string {
+  return TRANSACTION_VISIBILITY_WINDOW_LABELS[window];
+}
+
+export const BUSINESS_MEMBER_ROLES = [
+  "owner",
+  "admin",
+  "manager",
+  "cashier",
+  "viewer",
+] as const;
+
+export type BusinessMemberRole = (typeof BUSINESS_MEMBER_ROLES)[number];
+
+export const STAFF_CREATABLE_ROLES = [
+  "admin",
+  "manager",
+  "cashier",
+  "viewer",
+] as const;
+
+export type StaffCreatableRole = (typeof STAFF_CREATABLE_ROLES)[number];
+
+export const staffCreatableRoleSchema = z.enum(STAFF_CREATABLE_ROLES);
+
+export const BUSINESS_MEMBER_STATUSES = ["active", "suspended"] as const;
+
+export type BusinessMemberStatus = (typeof BUSINESS_MEMBER_STATUSES)[number];
+
+/**
+ * Normalizes a staff name or username into a valid lowercase email local part.
+ */
+export function normalizeStaffLocalPart(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.-]+/g, ".")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^[.-]+|[.-]+$/g, "");
+}
+
+/**
+ * Normalizes a Business normalized_code into a DNS-safe domain label.
+ */
+export function normalizeStaffDomainCode(normalizedCode: string): string {
+  return normalizedCode
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * Formats an Odoo-style Staff Email as `<name>@<normalized_code>.com`.
+ * Returns an empty string if either local part or business code is empty.
+ */
+export function formatStaffEmail(name: string, normalizedCode: string): string {
+  const localPart = normalizeStaffLocalPart(name);
+  const domainCode = normalizeStaffDomainCode(normalizedCode);
+  if (!localPart || !domainCode) {
+    return "";
+  }
+  return `${localPart}@${domainCode}.com`;
+}
+
+export const createStaffUserInputSchema = z.object({
+  businessId: z.string().uuid("Valid business ID is required"),
+  displayName: z
+    .string()
+    .trim()
+    .min(1, "Staff display name is required")
+    .max(120, "Display name must be 120 characters or fewer"),
+  username: z
+    .string()
+    .trim()
+    .min(1, "Staff username is required")
+    .max(64, "Username must be 64 characters or fewer"),
+  temporaryPassword: z
+    .string()
+    .min(6, "Temporary password must be at least 6 characters")
+    .max(128, "Temporary password must be 128 characters or fewer"),
+  role: staffCreatableRoleSchema.default("cashier"),
+  branchIds: z.array(z.string().uuid("Invalid branch ID")).optional(),
+  transactionVisibilityWindow:
+    transactionVisibilityWindowSchema.default("1_day"),
+  isSmsSource: z.boolean().default(false),
+  phone: z
+    .string()
+    .trim()
+    .max(32, "Phone number must be 32 characters or fewer")
+    .optional()
+    .nullable(),
+});
+
+export type CreateStaffUserInput = z.input<typeof createStaffUserInputSchema>;
+export type ParsedCreateStaffUserInput = z.infer<
+  typeof createStaffUserInputSchema
+>;
+
+export interface CreatedStaffUserResult {
+  memberId: string;
+  userId: string;
+  businessId: string;
+  staffEmail: string;
+  displayName: string;
+  role: StaffCreatableRole;
+  branchIds: string[];
+  transactionVisibilityWindow: TransactionVisibilityWindow;
+  isSmsSource: boolean;
+  mustChangePassword: boolean;
+}

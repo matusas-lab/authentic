@@ -319,10 +319,13 @@ export type Database = {
           created_by: string | null
           display_name: string
           id: string
+          is_sms_source: boolean
+          must_change_password: boolean
           normalized_username: string | null
           phone: string | null
           role: string
           status: string
+          transaction_visibility_window: string
           updated_at: string
           user_id: string | null
           username: string | null
@@ -334,10 +337,13 @@ export type Database = {
           created_by?: string | null
           display_name: string
           id?: string
+          is_sms_source?: boolean
+          must_change_password?: boolean
           normalized_username?: string | null
           phone?: string | null
           role?: string
           status?: string
+          transaction_visibility_window?: string
           updated_at?: string
           user_id?: string | null
           username?: string | null
@@ -348,10 +354,13 @@ export type Database = {
           created_by?: string | null
           display_name?: string
           id?: string
+          is_sms_source?: boolean
+          must_change_password?: boolean
           normalized_username?: string | null
           phone?: string | null
           role?: string
           status?: string
+          transaction_visibility_window?: string
           updated_at?: string
           user_id?: string | null
           username?: string | null
@@ -1134,6 +1143,7 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      is_staff_email_taken: { Args: { p_email: string }; Returns: boolean }
       onboard_owner_business: {
         Args: {
           p_business_code?: string
