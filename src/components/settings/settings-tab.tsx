@@ -3,7 +3,6 @@ import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { type ReactNode, useState } from "react";
 import { Linking, Pressable } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 import {
   Button,
   Card,
@@ -15,6 +14,7 @@ import {
 } from "tamagui";
 
 import { CalendarPickerSheet } from "@/components/settings/calendar-picker-sheet";
+import { CreateStaffSheet } from "@/components/settings/create-staff-sheet";
 import { getBusinessSuspensionReasonLabel } from "@/models/business";
 import { authState$ } from "@/providers/auth_provider";
 import {
@@ -28,6 +28,7 @@ import {
   isBusinessSuspended$,
   themeMode$,
 } from "@/providers/business_provider";
+import { SafeAreaContainer, ScreenBrandHeader } from "../ui/screen-shell";
 
 function getThemeModeIcon(mode: AppThemeMode) {
   switch (mode) {
@@ -141,10 +142,12 @@ export const SettingsTab = observer(function SettingsTab() {
   const isSuspended = isBusinessSuspended$.get();
   const memberRole = authState$.profile.get()?.role;
   const isOwner = memberRole === "owner";
+  const canManageStaff = memberRole === "owner" || memberRole === "admin";
   const themeMode = themeMode$.get();
   const calendarMode = calendarMode$.get();
 
   const [calendarSheetOpen, setCalendarSheetOpen] = useState(false);
+  const [createStaffSheetOpen, setCreateStaffSheetOpen] = useState(false);
   const [reactivationFeedback, setReactivationFeedback] = useState<
     string | null
   >(null);
@@ -176,16 +179,15 @@ export const SettingsTab = observer(function SettingsTab() {
   };
 
   return (
-    <SafeAreaView
-      style={{ flex: 1, backgroundColor: theme.background?.val }}
-      testID="settings-safe-area"
-    >
+    <SafeAreaContainer testID="settings-safe-area">
       <ScrollView
         flex={1}
         bg="background"
         contentContainerStyle={{ padding: 16, gap: 16, paddingBottom: 32 }}
       >
         <YStack gap="1">
+          <ScreenBrandHeader />
+
           <Text
             fontFamily="heading"
             color="color"
@@ -330,6 +332,34 @@ export const SettingsTab = observer(function SettingsTab() {
           </Card>
         ) : null}
 
+        {canManageStaff ? (
+          <YStack gap="2.5" testID="settings-team-section">
+            <Text
+              fontFamily="body"
+              color="placeholder-color"
+              fontSize="1"
+              fontWeight="700"
+              letterSpacing={0.8}
+            >
+              TEAM
+            </Text>
+
+            <PreferenceRow
+              icon={{
+                ios: "person.badge.plus",
+                android: "person_add",
+                web: "person_add",
+              }}
+              iconTint={theme["accent-color"]?.val}
+              iconBg="accent-background"
+              title="Staff Management"
+              subtitle="Create staff accounts, roles & branch access"
+              onPress={() => setCreateStaffSheetOpen(true)}
+              testID="settings-staff-management-row"
+            />
+          </YStack>
+        ) : null}
+
         {/* Preferences Section */}
         <YStack gap="2.5">
           <Text
@@ -458,6 +488,11 @@ export const SettingsTab = observer(function SettingsTab() {
         currentMode={calendarMode}
         onOpenChange={setCalendarSheetOpen}
       />
-    </SafeAreaView>
+
+      <CreateStaffSheet
+        open={createStaffSheetOpen}
+        onOpenChange={setCreateStaffSheetOpen}
+      />
+    </SafeAreaContainer>
   );
 });

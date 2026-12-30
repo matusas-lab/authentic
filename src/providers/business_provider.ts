@@ -91,6 +91,49 @@ export const activeBranch$ = computed<Branch | null>(() => {
   return businessProvider$.branches.get()[id] ?? null;
 });
 
+/**
+ * Active branches belonging to the currently selected Business, sorted with
+ * Main Branch first and alphabetically thereafter.
+ */
+export const activeBusinessBranches$ = computed<Branch[]>(() => {
+  const businessId = businessProvider$.activeBusinessId.get();
+  if (!businessId) return [];
+  const allBranches = Object.values(businessProvider$.branches.get());
+  return allBranches
+    .filter((branch) => branch.business_id === businessId && branch.is_active)
+    .sort((a, b) => {
+      if (a.is_main !== b.is_main) {
+        return a.is_main ? -1 : 1;
+      }
+      return a.name.localeCompare(b.name);
+    });
+});
+
+/**
+ * Resolves the default selected Branch IDs for creating a Staff member:
+ * - Single-branch Business -> auto-selects that branch
+ * - Multi-branch Business -> auto-selects Main Branch (or active/first branch)
+ */
+export function getDefaultStaffBranchIds(
+  branches: readonly Branch[],
+  activeBranchId?: string | null,
+): string[] {
+  if (branches.length === 0) {
+    return [];
+  }
+  if (branches.length === 1) {
+    return [branches[0].id];
+  }
+  const mainBranch = branches.find((branch) => branch.is_main);
+  if (mainBranch) {
+    return [mainBranch.id];
+  }
+  if (activeBranchId && branches.some((branch) => branch.id === activeBranchId)) {
+    return [activeBranchId];
+  }
+  return [branches[0].id];
+}
+
 export const themeMode$ = computed<AppThemeMode>(
   () => businessProvider$.themeMode.get() ?? "dark",
 );

@@ -66,6 +66,17 @@ export type StaffCreatableRole = (typeof STAFF_CREATABLE_ROLES)[number];
 
 export const staffCreatableRoleSchema = z.enum(STAFF_CREATABLE_ROLES);
 
+const STAFF_ROLE_LABELS: Record<StaffCreatableRole, string> = {
+  admin: "Admin",
+  manager: "Manager",
+  cashier: "Cashier",
+  viewer: "Viewer",
+};
+
+export function getStaffRoleLabel(role: StaffCreatableRole): string {
+  return STAFF_ROLE_LABELS[role];
+}
+
 export const BUSINESS_MEMBER_STATUSES = ["active", "suspended"] as const;
 
 export type BusinessMemberStatus = (typeof BUSINESS_MEMBER_STATUSES)[number];
@@ -152,4 +163,40 @@ export interface CreatedStaffUserResult {
   transactionVisibilityWindow: TransactionVisibilityWindow;
   isSmsSource: boolean;
   mustChangePassword: boolean;
+}
+
+export const createStaffFormSchema = z.object({
+  displayName: createStaffUserInputSchema.shape.displayName,
+  username: createStaffUserInputSchema.shape.username.refine(
+    (val) => normalizeStaffLocalPart(val).length > 0,
+    "Username must contain at least one letter or number",
+  ),
+  temporaryPassword: createStaffUserInputSchema.shape.temporaryPassword,
+  role: staffCreatableRoleSchema,
+  branchIds: z
+    .array(z.string().uuid("Invalid branch ID"))
+    .min(1, "Select at least one branch"),
+  transactionVisibilityWindow: transactionVisibilityWindowSchema,
+  isSmsSource: z.boolean(),
+});
+
+export type CreateStaffFormValues = z.infer<typeof createStaffFormSchema>;
+
+export function formatStaffCredentialsSummary(params: {
+  readonly displayName: string;
+  readonly staffEmail: string;
+  readonly temporaryPassword: string;
+  readonly role: StaffCreatableRole;
+  readonly businessName?: string | null;
+}): string {
+  const businessLine = params.businessName?.trim()
+    ? `Business: ${params.businessName.trim()}\n`
+    : "";
+  return [
+    `Authentic Staff Credentials (${params.displayName})`,
+    `${businessLine}Role: ${getStaffRoleLabel(params.role)}`,
+    `Staff Email: ${params.staffEmail}`,
+    `Temporary Password: ${params.temporaryPassword}`,
+    "You will be asked to change this password after signing in.",
+  ].join("\n");
 }

@@ -1,9 +1,13 @@
 import {
+  createStaffFormSchema,
   createStaffUserInputSchema,
+  formatStaffCredentialsSummary,
   formatStaffEmail,
+  getStaffRoleLabel,
   getTransactionVisibilityWindowLabel,
   normalizeStaffDomainCode,
   normalizeStaffLocalPart,
+  STAFF_CREATABLE_ROLES,
   TRANSACTION_VISIBILITY_WINDOWS,
 } from "../business_member";
 
@@ -78,5 +82,65 @@ describe("business_member model & Staff Email formatting", () => {
         role: "owner",
       }).success,
     ).toBe(false);
+  });
+
+  it("validates createStaffFormSchema requiring at least one branch and valid local-part username", () => {
+    const branchId = "22222222-2222-4222-8222-222222222222";
+    const valid = createStaffFormSchema.safeParse({
+      displayName: "Sara Tadesse",
+      username: "sara",
+      temporaryPassword: "password123",
+      role: "cashier",
+      branchIds: [branchId],
+      transactionVisibilityWindow: "1_day",
+      isSmsSource: false,
+    });
+    expect(valid.success).toBe(true);
+
+    expect(
+      createStaffFormSchema.safeParse({
+        displayName: "Sara Tadesse",
+        username: "...",
+        temporaryPassword: "password123",
+        role: "cashier",
+        branchIds: [branchId],
+        transactionVisibilityWindow: "1_day",
+        isSmsSource: false,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createStaffFormSchema.safeParse({
+        displayName: "Sara Tadesse",
+        username: "sara",
+        temporaryPassword: "password123",
+        role: "cashier",
+        branchIds: [],
+        transactionVisibilityWindow: "1_day",
+        isSmsSource: false,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("exposes labels for creatable staff roles and formats credentials summary", () => {
+    expect(STAFF_CREATABLE_ROLES.map(getStaffRoleLabel)).toEqual([
+      "Admin",
+      "Manager",
+      "Cashier",
+      "Viewer",
+    ]);
+
+    const summary = formatStaffCredentialsSummary({
+      displayName: "Abebe Kebede",
+      staffEmail: "abebe@selam.com",
+      temporaryPassword: "TempPass123",
+      role: "cashier",
+      businessName: "Selam Mart",
+    });
+    expect(summary).toContain("Authentic Staff Credentials (Abebe Kebede)");
+    expect(summary).toContain("Business: Selam Mart");
+    expect(summary).toContain("Role: Cashier");
+    expect(summary).toContain("Staff Email: abebe@selam.com");
+    expect(summary).toContain("Temporary Password: TempPass123");
   });
 });

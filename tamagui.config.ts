@@ -270,11 +270,21 @@
 import { animations } from "@tamagui/config/animations-rn";
 import { defaultConfig } from "@tamagui/config/v6";
 import { createTamagui } from "tamagui";
-import { themes } from "./src/constants/theme";
+import { BrandColors, themes } from "./src/constants/theme";
 
 export const config = createTamagui({
   ...defaultConfig,
   animations,
+  tokens: {
+    ...defaultConfig.tokens,
+    color: {
+      ...defaultConfig.tokens.color,
+      cream: BrandColors.cream,
+      green: BrandColors.green,
+      "green-500": BrandColors.green,
+      red: BrandColors.red,
+    },
+  },
   themes,
 });
 

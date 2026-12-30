@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react-native";
-import { Linking } from "react-native";
+import { Linking, Share } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { TamaguiProvider, Theme } from "tamagui";
 import { createAccount } from "@/models/account";
@@ -26,6 +26,11 @@ import {
   clearTransactions,
   upsertTransaction,
 } from "@/repositories/transaction_repository";
+import * as staffProvisioningService from "@/services/staff_provisioning_service";
+import {
+  __mockClipboardState,
+  __resetClipboardMock,
+} from "@/services/__mocks__/expo-clipboard";
 import { formatCalendarDate } from "@/utils/date_formatter";
 import tamaguiConfig from "../../../tamagui.config";
 import MoneyScreen from "../(tabs)/money";
@@ -126,7 +131,7 @@ describe("M2-08 Business Settings, Theme & kenat GC/EC Calendar", () => {
 
     const themeRow = screen.getByTestId("settings-theme-row");
     expect(screen.getByTestId("settings-safe-area").props.style).toMatchObject({
-      backgroundColor: "hsla(0, 0%, 0%, 1)",
+      backgroundColor: "#000000",
     });
 
     await fireEvent.press(themeRow);
@@ -136,7 +141,7 @@ describe("M2-08 Business Settings, Theme & kenat GC/EC Calendar", () => {
       expect(
         screen.getByTestId("settings-safe-area").props.style,
       ).toMatchObject({
-        backgroundColor: "hsla(0, 0%, 0%, 1)",
+        backgroundColor: "#000000",
       });
     });
 
@@ -147,7 +152,7 @@ describe("M2-08 Business Settings, Theme & kenat GC/EC Calendar", () => {
       expect(
         screen.getByTestId("settings-safe-area").props.style,
       ).toMatchObject({
-        backgroundColor: "hsla(0, 0%, 100%, 1)",
+        backgroundColor: "#ffffff",
       });
     });
 
@@ -158,7 +163,7 @@ describe("M2-08 Business Settings, Theme & kenat GC/EC Calendar", () => {
       expect(
         screen.getByTestId("settings-safe-area").props.style,
       ).toMatchObject({
-        backgroundColor: "hsla(0, 0%, 0%, 1)",
+        backgroundColor: "#000000",
       });
     });
   });
@@ -363,5 +368,275 @@ describe("M4T9-3 Live Business status badge & owner reactivation request card", 
     } finally {
       openUrlSpy.mockRestore();
     }
+  });
+});
+
+describe("M5T2 Owner Settings — Create Staff Sheet", () => {
+  const SECONDARY_BRANCH_ID = "b2000000-0000-4000-8000-000000000012";
+
+  beforeEach(() => {
+    __resetClipboardMock();
+    clearAccounts();
+    clearTransactions();
+    const business = createBusiness({
+      id: BUSINESS_ID,
+      name: "Selam Mart",
+      code: "SELAM_01",
+      normalized_code: "selam-01",
+    });
+    const mainBranch = createBranch({
+      id: BRANCH_ID,
+      business_id: BUSINESS_ID,
+      name: "Bole Branch",
+      is_main: true,
+    });
+    businessProvider$.set({
+      businesses: { [business.id]: business },
+      branches: { [mainBranch.id]: mainBranch },
+      activeBusinessId: business.id,
+      activeBranchId: mainBranch.id,
+      themeMode: "dark",
+      calendarMode: "gc",
+    });
+    authState$.profile.set({
+      id: "member-owner-1",
+      business_id: BUSINESS_ID,
+      role: "owner",
+      display_name: "Owner",
+      status: "active",
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    jest.restoreAllMocks();
+    authState$.set({
+      claims: undefined,
+      profile: undefined,
+      isLoading: true,
+    });
+  });
+
+  it("shows Staff Management entry point for owner and admin, and hides it for non-owner/non-admin roles", async () => {
+    await renderWithTamagui(<BusinessSettingsScreen />);
+    expect(screen.getByTestId("settings-staff-management-row")).toBeTruthy();
+
+    await act(async () => {
+      authState$.profile.set({
+        id: "member-admin-1",
+        business_id: BUSINESS_ID,
+        role: "admin",
+        display_name: "Admin",
+        status: "active",
+      });
+    });
+    expect(screen.getByTestId("settings-staff-management-row")).toBeTruthy();
+
+    await act(async () => {
+      authState$.profile.set({
+        id: "member-cashier-1",
+        business_id: BUSINESS_ID,
+        role: "cashier",
+        display_name: "Cashier",
+        status: "active",
+      });
+    });
+    expect(screen.queryByTestId("settings-staff-management-row")).toBeNull();
+  });
+
+  it("auto-selects single-branch Main Branch, previews Staff Email live, and validates required fields", async () => {
+    await renderWithTamagui(<BusinessSettingsScreen />);
+    await fireEvent.press(screen.getByTestId("settings-staff-management-row"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("create-staff-sheet-title")).toBeTruthy();
+    });
+
+    // Live Staff Email preview updates as username is typed
+    await fireEvent.changeText(
+      screen.getByTestId("create-staff-username-input"),
+      "Abebe Kebede",
+    );
+    expect(screen.getByTestId("create-staff-email-preview")).toHaveTextContent(
+      "Staff Email: abebe.kebede@selam-01.com",
+    );
+
+    // Submit with empty display name and short password -> inline validation errors
+    await fireEvent.changeText(
+      screen.getByTestId("create-staff-password-input"),
+      "123",
+    );
+    await fireEvent.press(screen.getByTestId("create-staff-submit-button"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("create-staff-display-name-error")).toHaveTextContent(
+        "Staff display name is required",
+      );
+      expect(screen.getByTestId("create-staff-password-error")).toHaveTextContent(
+        "Temporary password must be at least 6 characters",
+      );
+    });
+
+    // Deselecting the single branch triggers branch validation error
+    await fireEvent.press(screen.getByTestId(`create-staff-branch-${BRANCH_ID}`));
+    await fireEvent.press(screen.getByTestId("create-staff-submit-button"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("create-staff-branches-error")).toHaveTextContent(
+        "Select at least one branch",
+      );
+    });
+  });
+
+  it("renders duplicate Staff Email error inline on username without clearing other inputs", async () => {
+    const createSpy = jest
+      .spyOn(staffProvisioningService, "createStaffUser")
+      .mockResolvedValueOnce({
+        status: "error",
+        code: "STAFF_EMAIL_EXISTS",
+        message: 'Staff Email "abebe@selam-01.com" already exists.',
+      });
+
+    await renderWithTamagui(<BusinessSettingsScreen />);
+    await fireEvent.press(screen.getByTestId("settings-staff-management-row"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("create-staff-sheet-title")).toBeTruthy();
+    });
+
+    await fireEvent.changeText(
+      screen.getByTestId("create-staff-display-name-input"),
+      "Abebe Kebede",
+    );
+    await fireEvent.changeText(
+      screen.getByTestId("create-staff-username-input"),
+      "abebe",
+    );
+    await fireEvent.changeText(
+      screen.getByTestId("create-staff-password-input"),
+      "TempPass123",
+    );
+    await fireEvent.press(screen.getByTestId("create-staff-submit-button"));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("create-staff-username-error")).toHaveTextContent(
+        'Staff Email "abebe@selam-01.com" already exists.',
+      );
+    });
+
+    // Other inputs remain intact
+    expect(
+      screen.getByTestId("create-staff-display-name-input").props.value,
+    ).toBe("Abebe Kebede");
+    expect(screen.getByTestId("create-staff-password-input").props.value).toBe(
+      "TempPass123",
+    );
+  });
+
+  it("creates a Staff account with selected role, branches, visibility, and SMS source, then displays copy/share credentials", async () => {
+    const secondaryBranch = createBranch({
+      id: SECONDARY_BRANCH_ID,
+      business_id: BUSINESS_ID,
+      name: "Piassa Branch",
+      is_main: false,
+    });
+    businessProvider$.branches[SECONDARY_BRANCH_ID].set(secondaryBranch);
+
+    const createSpy = jest
+      .spyOn(staffProvisioningService, "createStaffUser")
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          memberId: "m-1",
+          userId: "u-1",
+          businessId: BUSINESS_ID,
+          staffEmail: "sara@selam-01.com",
+          displayName: "Sara Tadesse",
+          role: "manager",
+          branchIds: [BRANCH_ID, SECONDARY_BRANCH_ID],
+          transactionVisibilityWindow: "1_month",
+          isSmsSource: true,
+          mustChangePassword: true,
+        },
+      });
+    const shareSpy = jest
+      .spyOn(Share, "share")
+      .mockResolvedValue({ action: Share.sharedAction });
+
+    await renderWithTamagui(<BusinessSettingsScreen />);
+    await fireEvent.press(screen.getByTestId("settings-staff-management-row"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("create-staff-sheet-title")).toBeTruthy();
+    });
+
+    await fireEvent.changeText(
+      screen.getByTestId("create-staff-display-name-input"),
+      "Sara Tadesse",
+    );
+    await fireEvent.changeText(
+      screen.getByTestId("create-staff-username-input"),
+      "sara",
+    );
+    await fireEvent.changeText(
+      screen.getByTestId("create-staff-password-input"),
+      "SaraPass99",
+    );
+    await fireEvent.press(screen.getByTestId("create-staff-role-manager"));
+    await fireEvent.press(
+      screen.getByTestId(`create-staff-branch-${SECONDARY_BRANCH_ID}`),
+    );
+    await fireEvent.press(screen.getByTestId("create-staff-visibility-1_month"));
+    await fireEvent(
+      screen.getByTestId("create-staff-sms-source-switch"),
+      "onCheckedChange",
+      true,
+    );
+
+    await fireEvent.press(screen.getByTestId("create-staff-submit-button"));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith({
+        businessId: BUSINESS_ID,
+        displayName: "Sara Tadesse",
+        username: "sara",
+        temporaryPassword: "SaraPass99",
+        role: "manager",
+        branchIds: [BRANCH_ID, SECONDARY_BRANCH_ID],
+        transactionVisibilityWindow: "1_month",
+        isSmsSource: true,
+      });
+      expect(screen.getByTestId("create-staff-credentials-summary")).toBeTruthy();
+      expect(screen.getByTestId("create-staff-created-email")).toHaveTextContent(
+        "sara@selam-01.com",
+      );
+      expect(
+        screen.getByTestId("create-staff-created-password"),
+      ).toHaveTextContent("SaraPass99");
+    });
+
+    await fireEvent.press(screen.getByTestId("create-staff-copy-button"));
+    await waitFor(() => {
+      expect(__mockClipboardState.lastText).toContain("sara@selam-01.com");
+      expect(__mockClipboardState.lastText).toContain("SaraPass99");
+      expect(screen.getByTestId("create-staff-action-feedback")).toHaveTextContent(
+        "Credentials copied to clipboard.",
+      );
+    });
+
+    await fireEvent.press(screen.getByTestId("create-staff-share-button"));
+    await waitFor(() => {
+      expect(shareSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining("sara@selam-01.com"),
+        }),
+      );
+    });
+
+    await fireEvent.press(screen.getByTestId("create-staff-done-button"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("create-staff-credentials-summary")).toBeNull();
+    });
   });
 });

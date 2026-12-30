@@ -1,9 +1,11 @@
 import {
+  activeBusinessBranches$,
   businessProvider$,
   calendarMode$,
   canUsePaidFeatures$,
   cycleThemeMode,
   getCalendarModeLabel,
+  getDefaultStaffBranchIds,
   getThemeModeLabel,
   isBusinessSuspended$,
   resolveTamaguiThemeName,
@@ -11,6 +13,7 @@ import {
   setThemeMode,
   themeMode$,
 } from "@/providers/business_provider";
+import { createBranch } from "@/models/branch";
 import {
   createBusiness,
   createDefaultPreauthBusiness,
@@ -117,5 +120,58 @@ describe("business_provider entitlement selectors", () => {
 
     expect(isBusinessSuspended$.peek()).toBe(true);
     expect(canUsePaidFeatures$.peek()).toBe(false);
+  });
+
+  it("filters activeBusinessBranches$ for the active business and resolves default staff branch IDs", () => {
+    const bizId = "11111111-1111-4111-8111-111111111111";
+    const otherBizId = "99999999-9999-4999-8999-999999999999";
+    const mainBranch = createBranch({
+      id: "22222222-2222-4222-8222-222222222221",
+      business_id: bizId,
+      name: "Main Branch",
+      is_main: true,
+      is_active: true,
+    });
+    const boleBranch = createBranch({
+      id: "22222222-2222-4222-8222-222222222222",
+      business_id: bizId,
+      name: "Bole Branch",
+      is_main: false,
+      is_active: true,
+    });
+    const inactiveBranch = createBranch({
+      id: "22222222-2222-4222-8222-222222222223",
+      business_id: bizId,
+      name: "Closed Branch",
+      is_main: false,
+      is_active: false,
+    });
+    const otherBranch = createBranch({
+      id: "22222222-2222-4222-8222-222222222224",
+      business_id: otherBizId,
+      name: "Other Biz Branch",
+      is_main: true,
+      is_active: true,
+    });
+
+    businessProvider$.branches.set({
+      [boleBranch.id]: boleBranch,
+      [mainBranch.id]: mainBranch,
+      [inactiveBranch.id]: inactiveBranch,
+      [otherBranch.id]: otherBranch,
+    });
+    businessProvider$.activeBusinessId.set(bizId);
+
+    const activeBranches = activeBusinessBranches$.peek();
+    expect(activeBranches.map((b) => b.id)).toEqual([
+      mainBranch.id,
+      boleBranch.id,
+    ]);
+
+    expect(getDefaultStaffBranchIds([])).toEqual([]);
+    expect(getDefaultStaffBranchIds([boleBranch])).toEqual([boleBranch.id]);
+    expect(getDefaultStaffBranchIds([boleBranch, mainBranch])).toEqual([
+      mainBranch.id,
+    ]);
   });
 });

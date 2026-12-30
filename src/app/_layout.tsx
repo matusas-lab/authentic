@@ -62,6 +62,10 @@ import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, useColorScheme } from "react-native";
+import {
+  SafeAreaProvider,
+  initialWindowMetrics,
+} from "react-native-safe-area-context";
 import { TamaguiProvider, Theme } from "tamagui";
 import tamaguiConfig from "../../tamagui.config";
 
@@ -465,12 +469,21 @@ export default function RootLayout() {
   const themeName = resolveTamaguiThemeName(themeMode, colorScheme);
 
   return (
-    <TamaguiProvider config={tamaguiConfig} defaultTheme={themeName}>
-      <Theme name={themeName}>
-        <AuthProvider>
-          <RootLayoutShell themeName={themeName} />
-        </AuthProvider>
-      </Theme>
-    </TamaguiProvider>
+    <SafeAreaProvider
+      initialMetrics={
+        initialWindowMetrics ?? {
+          frame: { x: 0, y: 0, width: 390, height: 844 },
+          insets: { top: 0, left: 0, right: 0, bottom: 0 },
+        }
+      }
+    >
+      <TamaguiProvider config={tamaguiConfig} defaultTheme={themeName}>
+        <Theme name={themeName}>
+          <AuthProvider>
+            <RootLayoutShell themeName={themeName} />
+          </AuthProvider>
+        </Theme>
+      </TamaguiProvider>
+    </SafeAreaProvider>
   );
 }
