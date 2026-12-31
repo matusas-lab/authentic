@@ -7,7 +7,7 @@ import { Image } from "expo-image";
 import { Text, type TextProps, XStack, useTheme } from "tamagui";
 
 export function EtbCurrencyLogo({
-  size = 56,
+  size = 16,
   tintColor,
   testID = "etb-currency-logo",
 }: {
@@ -23,7 +23,7 @@ export function EtbCurrencyLogo({
       testID={testID}
       source={BIRR_CURRENCY_LOGO}
       style={{
-        width: size,
+        width: Math.round(size * (207 / 217)),
         height: size,
       }}
       tintColor={resolvedTint}
@@ -62,7 +62,7 @@ export function EtbAmount({
   prefix,
   masked = false,
   compact = false,
-  logoSize = 44,
+  logoSize = 14,
   color = "color",
   fontSize,
   fontWeight,
@@ -78,7 +78,7 @@ export function EtbAmount({
       : formatCurrencyAmount(amount);
 
   return (
-    <XStack items="center" justify="center" flexDirection="row" gap={0}>
+    <XStack items="center" justify="center" flexDirection="row" gap={3}>
       {prefix ? (
         <Text
           color={color}
