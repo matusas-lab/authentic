@@ -1,6 +1,8 @@
 import type { ImageSourcePropType } from "react-native";
 import { CASH_CONSTANTS } from "./cash_constants";
 
+export const BIRR_CURRENCY_LOGO: ImageSourcePropType = require("@/assets/images/birr-currency-logo.png");
+
 const BANK_LOGO_BY_ID: Record<number, ImageSourcePropType> = {
   1: require("@/assets/images/bankLogos/cbe.png"),
   2: require("@/assets/images/bankLogos/awash.png"),

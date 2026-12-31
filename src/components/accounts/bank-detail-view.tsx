@@ -30,7 +30,8 @@ import {
 import { executeAccountReparseSelection } from "@/services/account_transaction_reparse_service";
 import { clearCashWallet } from "@/services/cash_wallet_service";
 import type { SmsIngestionPorts } from "@/services/sms_service";
-import { formatCurrency, getBankShortLabel } from "@/utils/formatters";
+import { EtbAmount } from "@/components/etb-currency-logo-white";
+import { getBankShortLabel } from "@/utils/formatters";
 import { logTransactionProviderDiagnostics } from "@/utils/transaction_diagnostics";
 import { AccountActionsSheet } from "./account-actions-sheet";
 import { AccountReparseSheet } from "./account-reparse-sheet";
@@ -201,7 +202,11 @@ export const BankDetailView = observer(function BankDetailView({
                     tintColor={theme["placeholder-color"]?.val}
                     size={12}
                   /> */}
-                  <Text color="placeholder-color" fontSize={11} fontWeight="600">
+                  <Text
+                    color="placeholder-color"
+                    fontSize={11}
+                    fontWeight="600"
+                  >
                     All Banks
                   </Text>
                 </XStack>
@@ -222,7 +227,9 @@ export const BankDetailView = observer(function BankDetailView({
                       rounded={999}
                       borderWidth={2}
                       p={2}
-                      borderColor={selected ? "accent-background" : "transparent"}
+                      borderColor={
+                        selected ? "accent-background" : "transparent"
+                      }
                     >
                       <BankLogoAvatar
                         bankId={summary.bankId}
@@ -400,7 +407,11 @@ export const BankDetailView = observer(function BankDetailView({
                       </Pressable>
                     </XStack>
 
-                    <Text color="placeholder-color" fontSize={12} fontWeight="500">
+                    <Text
+                      color="placeholder-color"
+                      fontSize={12}
+                      fontWeight="500"
+                    >
                       {holderLabel}
                     </Text>
 
@@ -471,11 +482,14 @@ export const BankDetailView = observer(function BankDetailView({
                       ) : null}
                     </XStack>
 
-                    <Text color="color" fontSize={18} fontWeight="800" pt={4}>
-                      {showBalance
-                        ? formatCurrency(displayedBalance)
-                        : "******"}
-                    </Text>
+                    <EtbAmount
+                      amount={displayedBalance}
+                      masked={!showBalance}
+                      color="color"
+                      fontSize={18}
+                      fontWeight="800"
+                      logoSize={16}
+                    />
                   </YStack>
                 </XStack>
 
@@ -504,19 +518,27 @@ export const BankDetailView = observer(function BankDetailView({
                       CREDIT & DEBIT
                     </Text>
                     <XStack gap={8} items="center">
-                      <Text color="green-500" fontSize={13} fontWeight="700">
-                        {showBalance
-                          ? `+${formatCurrency(detail.totalCredit)}`
-                          : "***"}
-                      </Text>
+                      <EtbAmount
+                        amount={detail.totalCredit}
+                        prefix="+"
+                        masked={!showBalance}
+                        color="green-500"
+                        fontSize={13}
+                        fontWeight="700"
+                        logoSize={12}
+                      />
                       <Text color="placeholder-color" fontSize={13}>
                         |
                       </Text>
-                      <Text color="red" fontSize={13} fontWeight="700">
-                        {showBalance
-                          ? `-${formatCurrency(detail.totalDebit)}`
-                          : "***"}
-                      </Text>
+                      <EtbAmount
+                        amount={detail.totalDebit}
+                        prefix="-"
+                        masked={!showBalance}
+                        color="red"
+                        fontSize={13}
+                        fontWeight="700"
+                        logoSize={12}
+                      />
                     </XStack>
                   </YStack>
                 </XStack>
@@ -607,19 +629,27 @@ export const BankDetailView = observer(function BankDetailView({
                   INCOME & EXPENSE
                 </Text>
                 <XStack gap={8} items="center">
-                  <Text color="green-500" fontSize={13} fontWeight="700">
-                    {showBalance
-                      ? `+${formatCurrency(snapshot.unmatchedCredit)}`
-                      : "***"}
-                  </Text>
+                  <EtbAmount
+                    amount={snapshot.unmatchedCredit}
+                    prefix="+"
+                    masked={!showBalance}
+                    color="green-500"
+                    fontSize={13}
+                    fontWeight="700"
+                    logoSize={12}
+                  />
                   <Text color="placeholder-color" fontSize={13}>
                     |
                   </Text>
-                  <Text color="red" fontSize={13} fontWeight="700">
-                    {showBalance
-                      ? `-${formatCurrency(snapshot.unmatchedDebit)}`
-                      : "***"}
-                  </Text>
+                  <EtbAmount
+                    amount={snapshot.unmatchedDebit}
+                    prefix="-"
+                    masked={!showBalance}
+                    color="red"
+                    fontSize={13}
+                    fontWeight="700"
+                    logoSize={12}
+                  />
                 </XStack>
               </YStack>
             </XStack>

@@ -1,8 +1,8 @@
-import { formatCurrency } from "@/utils/formatters";
 import { SymbolView } from "expo-symbols";
 import type { ReactNode } from "react";
 import { Pressable } from "react-native";
 import { Card, Separator, Text, XStack, YStack, useTheme } from "tamagui";
+import { EtbAmount } from "./etb-currency-logo-white";
 
 export interface TotalBalanceCardProps {
   readonly title?: string;
@@ -37,11 +37,11 @@ export function TotalBalanceCard({
 
   return (
     <Card
-      bg="background-hover"
+      bg="background"
       borderColor="border-color"
       borderWidth={1}
       p="4"
-      rounded="5"
+      rounded="1"
       gap="2.5"
     >
       <XStack items="center" justify="space-between" gap="2">
@@ -60,15 +60,16 @@ export function TotalBalanceCard({
       </XStack>
 
       <XStack justify="space-between" items="center">
-        <Text
+        <EtbAmount
+          amount={totalBalance}
+          masked={!showBalance}
           fontFamily="heading"
           color="color"
           fontSize="10"
           fontWeight="800"
           letterSpacing={-0.5}
-        >
-          {showBalance ? formatCurrency(totalBalance) : "ETB ***"}
-        </Text>
+          logoSize={80}
+        />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Toggle balance visibility"
@@ -100,24 +101,29 @@ export function TotalBalanceCard({
           <Separator borderColor="border-color" />
           {footer ?? (
             <XStack items="center" gap="2">
-              <Text fontFamily="body" color="green-500" fontSize="3" fontWeight="700">
-                {showBalance
-                  ? `+${formatCurrency(totalCredit ?? 0)}`
-                  : "+ETB ***"}
-              </Text>
+              <EtbAmount
+                amount={totalCredit ?? 0}
+                prefix="+"
+                masked={!showBalance}
+                fontFamily="body"
+                color="green-500"
+                fontSize="3"
+                fontWeight="700"
+                logoSize={12}
+              />
               <Text fontFamily="body" color="placeholder-color" fontSize="3">
                 |
               </Text>
-              <Text
+              <EtbAmount
+                amount={totalDebit ?? 0}
+                prefix="-"
+                masked={!showBalance}
                 fontFamily="body"
                 color="red"
                 fontSize="3"
                 fontWeight="700"
-              >
-                {showBalance
-                  ? `-${formatCurrency(totalDebit ?? 0)}`
-                  : "-ETB ***"}
-              </Text>
+                logoSize={12}
+              />
             </XStack>
           )}
         </>

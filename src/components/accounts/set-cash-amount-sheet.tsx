@@ -8,7 +8,7 @@ import {
   setCashAmountSchema,
 } from "@/models/cash_transaction_form";
 import { setCashWalletBalance } from "@/services/cash_wallet_service";
-import { formatCurrency } from "@/utils/formatters";
+import { EtbAmount } from "@/components/etb-currency-logo-white";
 
 export interface SetCashAmountSheetProps {
   readonly open: boolean;
@@ -85,9 +85,17 @@ export function SetCashAmountSheet({
             >
               Set Cash Amount
             </Text>
-            <Text color="placeholder-color" fontSize={13}>
-              Current Cash Wallet balance: {formatCurrency(currentBalance)}
-            </Text>
+            <XStack items="center" gap="1.5" flexWrap="wrap">
+              <Text color="placeholder-color" fontSize={13}>
+                Current Cash Wallet balance:
+              </Text>
+              <EtbAmount
+                amount={currentBalance}
+                color="placeholder-color"
+                fontSize={13}
+                logoSize={12}
+              />
+            </XStack>
           </YStack>
 
           <YStack gap={6}>

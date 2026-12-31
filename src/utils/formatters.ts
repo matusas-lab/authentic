@@ -8,11 +8,15 @@ const BANK_SHORT_LABEL_BY_ID = new Map<number, string>([
   [CASH_CONSTANTS.BANK_ID, CASH_CONSTANTS.BANK_NAME],
 ]);
 
-export function formatCurrency(amount: number): string {
-  return `ETB ${amount.toLocaleString("en-US", {
+export function formatCurrencyAmount(amount: number): string {
+  return amount.toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  })}`;
+  });
+}
+
+export function formatCurrency(amount: number): string {
+  return `ETB ${formatCurrencyAmount(amount)}`;
 }
 
 export function formatCompactCurrencyDelta(amount: number): string {

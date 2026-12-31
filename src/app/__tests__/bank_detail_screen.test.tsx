@@ -119,7 +119,8 @@ describe("BankDetailView, Cash Wallet Reconciliation & AccountActionsSheet (M2-0
     expect(screen.getByLabelText("Reparse accounts")).toBeTruthy();
 
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
-    expect(screen.getByText("ETB 3,000.00")).toBeTruthy();
+    expect(screen.getByText("3,000.00")).toBeTruthy();
+    expect(screen.getAllByTestId("etb-currency-logo").length).toBeGreaterThanOrEqual(1);
 
     // Switch to Cash Wallet via the horizontal avatar switcher strip
     await fireEvent.press(screen.getByLabelText("Cash"));
@@ -152,7 +153,7 @@ describe("BankDetailView, Cash Wallet Reconciliation & AccountActionsSheet (M2-0
     await renderWithTamagui(<BankDetailScreen />);
     expect(screen.getByText("Quick add")).toBeTruthy();
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
-    expect(screen.getAllByText("ETB 250.00").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("250.00").length).toBeGreaterThanOrEqual(1);
 
     // Set Amount to 900
     await fireEvent.press(screen.getByLabelText("Set Amount"));
@@ -166,9 +167,7 @@ describe("BankDetailView, Cash Wallet Reconciliation & AccountActionsSheet (M2-0
     await fireEvent.press(screen.getByLabelText("Confirm Cash Amount"));
 
     await waitFor(() => {
-      expect(screen.getAllByText("ETB 900.00").length).toBeGreaterThanOrEqual(
-        1,
-      );
+      expect(screen.getAllByText("900.00").length).toBeGreaterThanOrEqual(1);
     });
 
     // Clear Wallet back to 0
@@ -179,7 +178,7 @@ describe("BankDetailView, Cash Wallet Reconciliation & AccountActionsSheet (M2-0
     await fireEvent.press(screen.getByLabelText("Confirm Clear Wallet"));
 
     await waitFor(() => {
-      expect(screen.getAllByText("ETB 0.00").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText("0.00").length).toBeGreaterThanOrEqual(1);
     });
 
     // Quick add Expense from Cash Wallet screen opens Add Expense with Cash Wallet selected
@@ -193,7 +192,7 @@ describe("BankDetailView, Cash Wallet Reconciliation & AccountActionsSheet (M2-0
     await fireEvent.press(screen.getByLabelText("Save Cash Transaction"));
 
     await waitFor(() => {
-      expect(screen.getAllByText("-ETB 40.00").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText("40.00").length).toBeGreaterThanOrEqual(1);
     });
   });
 

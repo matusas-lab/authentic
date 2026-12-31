@@ -15,7 +15,8 @@ import {
   detectUnregisteredBanks,
 } from "@/services/bank_detection_service";
 import type { SmsIngestionPorts } from "@/services/sms_service";
-import { formatCurrency, getBankShortLabel } from "@/utils/formatters";
+import { EtbAmount } from "@/components/etb-currency-logo-white";
+import { getBankShortLabel } from "@/utils/formatters";
 import { logTransactionProviderDiagnostics } from "@/utils/transaction_diagnostics";
 import { observer } from "@legendapp/state/react";
 import { router } from "expo-router";
@@ -189,12 +190,7 @@ export const AccountsTab = observer(function AccountsTab({
                         "Account",
                         "Accounts",
                       );
-                  const balanceLabel =
-                    !summary.hasAccountsIncludedInTotalBalance
-                      ? "Not in total balance"
-                      : showBalance
-                        ? formatCurrency(summary.totalBalance)
-                        : "*****";
+                  const hasTotal = summary.hasAccountsIncludedInTotalBalance;
 
                   return (
                     <Pressable
@@ -238,13 +234,31 @@ export const AccountsTab = observer(function AccountsTab({
                         <Text color="placeholder-color" fontSize={12}>
                           {subtitle}
                         </Text>
-                        <Text
-                          color="placeholder-color"
-                          fontSize={13}
-                          fontWeight="600"
-                        >
-                          {balanceLabel}
-                        </Text>
+                        {!hasTotal ? (
+                          <Text
+                            color="placeholder-color"
+                            fontSize={13}
+                            fontWeight="600"
+                          >
+                            Not in total balance
+                          </Text>
+                        ) : showBalance ? (
+                          <EtbAmount
+                            amount={summary.totalBalance}
+                            color="placeholder-color"
+                            fontSize={13}
+                            fontWeight="600"
+                            logoSize={12}
+                          />
+                        ) : (
+                          <Text
+                            color="placeholder-color"
+                            fontSize={13}
+                            fontWeight="600"
+                          >
+                            *****
+                          </Text>
+                        )}
                       </Card>
                     </Pressable>
                   );

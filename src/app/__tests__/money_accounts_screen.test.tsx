@@ -81,13 +81,14 @@ describe("M2-02 Money > Accounts Grid, Auto-Detected Banks & AddAccountSheet", (
     await renderMoneyAccounts(fakeInboxReader);
 
     expect(screen.getByText("Bank BALANCE")).toBeTruthy();
-    expect(screen.getByText("ETB ***")).toBeTruthy();
+    expect(screen.getAllByText("***").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByTestId("etb-currency-logo").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("1 Bank | 1 Account | 1 Transaction")).toBeTruthy();
     expect(screen.getByText("CBE")).toBeTruthy();
     expect(screen.getByText("*****")).toBeTruthy();
 
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
-    expect(screen.getAllByText("ETB 2,500.00").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("2,500.00").length).toBeGreaterThanOrEqual(1);
   });
 
   it("shows auto-detected unconfigured Banks, opens prefilled AddAccountSheet, validates, and saves new Account", async () => {
@@ -242,7 +243,7 @@ describe("M2-02 Money > Accounts Grid, Auto-Detected Banks & AddAccountSheet", (
     });
 
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
-    expect(screen.getAllByText("ETB 2,695.27").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("2,695.27").length).toBeGreaterThanOrEqual(1);
   });
 
   it("displays an inline detection banner when inbox bank detection fails with READ_SMS permission denial", async () => {

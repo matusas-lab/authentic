@@ -20,7 +20,8 @@ import {
   getTransactionCounterparty,
 } from "@/utils/account_detail_selectors";
 import { formatCalendarDate } from "@/utils/date_formatter";
-import { formatCurrency, getBankShortLabel } from "@/utils/formatters";
+import { EtbAmount } from "@/components/etb-currency-logo-white";
+import { getBankShortLabel } from "@/utils/formatters";
 import { transactionDebitOutflow } from "@/utils/transaction_amounts";
 
 export type { AccountReparseAuditSummary };
@@ -40,7 +41,6 @@ const TransactionAuditCard = observer(function TransactionAuditCard({
   const amountValue = isCredit
     ? Math.abs(tx.amount)
     : transactionDebitOutflow(tx);
-  const formattedAmount = `${isCredit ? "+" : "-"} ${formatCurrency(amountValue)}`;
   const counterparty = getTransactionCounterparty(tx);
   const txDate = getEffectiveTransactionDate(tx);
   const sourceSms = tx.reference
@@ -66,13 +66,14 @@ const TransactionAuditCard = observer(function TransactionAuditCard({
         >
           {counterparty}
         </Text>
-        <Text
+        <EtbAmount
+          amount={amountValue}
+          prefix={isCredit ? "+ " : "- "}
           color={isCredit ? "green-500" : "red"}
           fontSize={14}
           fontWeight="700"
-        >
-          {formattedAmount}
-        </Text>
+          logoSize={13}
+        />
       </XStack>
 
       <XStack gap={6} flexWrap="wrap">
@@ -110,10 +111,15 @@ const TransactionAuditCard = observer(function TransactionAuditCard({
             px={8}
             py={3}
             rounded={999}
+            items="center"
           >
-            <Text color="placeholder-color" fontSize={11}>
-              {`Balance ${formatCurrency(tx.current_balance)}`}
-            </Text>
+            <EtbAmount
+              amount={tx.current_balance}
+              prefix="Balance "
+              color="placeholder-color"
+              fontSize={11}
+              logoSize={10}
+            />
           </XStack>
         ) : null}
         {tx.owner_account_number ? (

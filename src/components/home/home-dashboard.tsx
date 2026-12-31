@@ -55,12 +55,13 @@ import {
   isCreditTransaction,
 } from "@/utils/account_detail_selectors";
 import { recordDiagnostic } from "@/utils/device_diagnostics";
+import { EtbAmount } from "@/components/etb-currency-logo-white";
 import {
   formatCompactCurrencyDelta,
-  formatCurrency,
   getBankShortLabel,
 } from "@/utils/formatters";
 import { openAppSystemSettings, runUiAction } from "@/utils/ui_action_outcome";
+import { ScreenBrandHeader } from "../ui/screen-shell";
 import SignOutButton from "../social-auth-buttons/sign-out-button";
 
 const HOME_TODAY_PREVIEW_LIMIT = 20;
@@ -197,6 +198,7 @@ export const HomeDashboard = observer(function HomeDashboard({
         {/* Auth Components */}
         <XStack justify="space-between" items="center">
           <YStack gap="2">
+            <ScreenBrandHeader />
             <Text color="color" fontSize={16} fontWeight="700">
               Welcome!
             </Text>
@@ -552,15 +554,15 @@ export const HomeDashboard = observer(function HomeDashboard({
                           >
                             {counterparty}
                           </Text>
-                          <Text
+                          <EtbAmount
+                            amount={Math.abs(tx.amount ?? 0)}
+                            prefix={isCredit ? "+ " : "- "}
+                            masked={!showBalance}
                             color={isCredit ? "green-500" : "red"}
                             fontSize={14}
                             fontWeight="700"
-                          >
-                            {showBalance
-                              ? `${isCredit ? "+" : "-"} ${formatCurrency(Math.abs(tx.amount ?? 0))}`
-                              : `${isCredit ? "+" : "-"} ETB ***`}
-                          </Text>
+                            logoSize={13}
+                          />
                         </XStack>
                       </Card>
                     </Pressable>

@@ -34,11 +34,8 @@ import {
   computeActivityLedgerSnapshot,
 } from "@/utils/activity_selectors";
 import { formatTimeHHMM } from "@/utils/date_formatter";
-import {
-  formatCompactCurrencyDelta,
-  formatCurrency,
-  getBankShortLabel,
-} from "@/utils/formatters";
+import { EtbAmount } from "@/components/etb-currency-logo-white";
+import { getBankShortLabel } from "@/utils/formatters";
 import { selfTransferLabelByReference$ } from "@/providers/transaction_selectors";
 import { isSelfTransferTransaction } from "@/utils/self_transfer_utils";
 import { transactionDebitOutflow } from "@/utils/transaction_amounts";
@@ -184,12 +181,24 @@ export const ActivityTab = observer(function ActivityTab() {
       {/* Summary metrics bar */}
       <XStack items="center" justify="space-between" flexWrap="wrap" gap={8}>
         <XStack gap={12} items="center">
-          <Text color="red" fontSize={13} fontWeight="700">
-            Expenses -ETB {formatCompactCurrencyDelta(snapshot.totalExpenses)}
-          </Text>
-          <Text color="green-500" fontSize={13} fontWeight="700">
-            Income +ETB {formatCompactCurrencyDelta(snapshot.totalIncome)}
-          </Text>
+          <EtbAmount
+            amount={snapshot.totalExpenses}
+            prefix="Expenses -"
+            compact
+            color="red"
+            fontSize={13}
+            fontWeight="700"
+            logoSize={12}
+          />
+          <EtbAmount
+            amount={snapshot.totalIncome}
+            prefix="Income +"
+            compact
+            color="green-500"
+            fontSize={13}
+            fontWeight="700"
+            logoSize={12}
+          />
         </XStack>
         <Text color="placeholder-color" fontSize={12}>
           {snapshot.count} {snapshot.count === 1 ? "transaction" : "transactions"}
@@ -248,7 +257,6 @@ export const ActivityTab = observer(function ActivityTab() {
           const amountValue = isCredit
             ? Math.abs(tx.amount)
             : transactionDebitOutflow(tx);
-          const amountText = `${isCredit ? "+" : "-"} ${formatCurrency(amountValue)}`;
           const amountColor = isCredit ? "green-500" : "red";
           const counterparty = getTransactionCounterparty(tx);
           const txTime = formatTimeHHMM(getEffectiveTransactionDate(tx));
@@ -305,9 +313,14 @@ export const ActivityTab = observer(function ActivityTab() {
                   </YStack>
 
                   <YStack items="flex-end" gap={4} shrink={1}>
-                    <Text color={amountColor} fontSize={14} fontWeight="800">
-                      {amountText}
-                    </Text>
+                    <EtbAmount
+                      amount={amountValue}
+                      prefix={isCredit ? "+ " : "- "}
+                      color={amountColor}
+                      fontSize={14}
+                      fontWeight="800"
+                      logoSize={13}
+                    />
                     <Text
                       color="placeholder-color"
                       fontSize={12}

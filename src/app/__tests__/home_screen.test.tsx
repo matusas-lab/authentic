@@ -120,7 +120,8 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
     expect(screen.queryByText("No bank accounts added yet.")).toBeNull();
     expect(screen.getByText("Bank BALANCE")).toBeTruthy();
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
-    expect(screen.getAllByText("ETB 1,250.50").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("1,250.50").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByTestId("etb-currency-logo").length).toBeGreaterThanOrEqual(1);
   });
 
   it("clears MMKV data and shows GET STARTED when Clear MMKV Data is pressed", async () => {
@@ -174,9 +175,10 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
 
     await renderHome();
 
-    expect(screen.getByText("ETB ***")).toBeTruthy();
+    expect(screen.getAllByText("***").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByTestId("etb-currency-logo").length).toBeGreaterThanOrEqual(1);
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
-    expect(screen.getByText("ETB 2,500.00")).toBeTruthy();
+    expect(screen.getByText("2,500.00")).toBeTruthy();
     expect(screen.getByText("Today")).toBeTruthy();
     expect(screen.getByText("This week")).toBeTruthy();
     expect(screen.getAllByText("+ 450").length).toBeGreaterThanOrEqual(2);
@@ -190,7 +192,7 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
     expect(screen.getByText("Last 30 days")).toBeTruthy();
 
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
-    expect(screen.getByText("ETB ***")).toBeTruthy();
+    expect(screen.getAllByText("***").length).toBeGreaterThanOrEqual(1);
   });
 
   it("records a Cash Wallet transaction via Expense quick action and refreshes Today SMS (M2-03)", async () => {
@@ -319,7 +321,7 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
 
     await renderHome();
     await fireEvent.press(screen.getByLabelText("Toggle balance visibility"));
-    expect(screen.getAllByText("ETB 1,250.50").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("1,250.50").length).toBeGreaterThanOrEqual(1);
 
     await render(
       <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
@@ -328,7 +330,7 @@ describe("HomeScreen Empty Onboarding Gate (M2-01)", () => {
         </TamaguiProvider>
       </SafeAreaProvider>,
     );
-    expect(screen.getAllByText("ETB 1,250.50").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("1,250.50").length).toBeGreaterThanOrEqual(1);
   });
 
   it("opens TransactionDetailsSheet when tapping a transaction on Home (User Story 26)", async () => {

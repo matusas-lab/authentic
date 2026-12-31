@@ -45,13 +45,11 @@ import {
   getTransactionCounterparty,
 } from "@/utils/account_detail_selectors";
 import { formatTimeHHMM } from "@/utils/date_formatter";
-import {
-  formatCompactCurrencyDelta,
-  formatCurrency,
-  getBankShortLabel,
-} from "@/utils/formatters";
+import { EtbAmount } from "@/components/etb-currency-logo-white";
+import { getBankShortLabel } from "@/utils/formatters";
 import { transactionDebitOutflow } from "@/utils/transaction_amounts";
 import { runUiAction } from "@/utils/ui_action_outcome";
+import { AuthenticBrandLogo } from "../authentic-brand-logo";
 import { CategorizeTransactionSheet } from "./categorize-transaction-sheet";
 
 export interface AccountDetailPageProps {
@@ -276,7 +274,9 @@ export const AccountDetailPage = observer(function AccountDetailPage({
   };
 
   return (
-    <YStack flex={1} gap={12}>
+    <YStack flex={1} gap={12} p={16}>
+      <AuthenticBrandLogo />
+
       <XStack items="center" justify="space-between" gap={8}>
         <XStack items="center" gap={10} flex={1}>
           <Button
@@ -379,7 +379,9 @@ export const AccountDetailPage = observer(function AccountDetailPage({
             }}
             size={18}
             tintColor={
-              activeFilterCount > 0 ? theme["accent-color"]?.val : theme.color?.val
+              activeFilterCount > 0
+                ? theme["accent-color"]?.val
+                : theme.color?.val
             }
           />
         </Button>
@@ -425,12 +427,24 @@ export const AccountDetailPage = observer(function AccountDetailPage({
 
       <XStack justify="space-between" items="center" px={2}>
         <XStack gap={12} items="center">
-          <Text color="red" fontSize={12} fontWeight="600">
-            {`Expenses -ETB ${formatCompactCurrencyDelta(snapshot.totalExpenses)}`}
-          </Text>
-          <Text color="green-500" fontSize={12} fontWeight="600">
-            {`Income +ETB ${formatCompactCurrencyDelta(snapshot.totalIncome)}`}
-          </Text>
+          <EtbAmount
+            amount={snapshot.totalExpenses}
+            prefix="Expenses -"
+            compact
+            color="red"
+            fontSize={12}
+            fontWeight="600"
+            logoSize={11}
+          />
+          <EtbAmount
+            amount={snapshot.totalIncome}
+            prefix="Income +"
+            compact
+            color="green-500"
+            fontSize={12}
+            fontWeight="600"
+            logoSize={11}
+          />
         </XStack>
         <Text color="placeholder-color" fontSize={12}>
           {`${snapshot.count} ${snapshot.count === 1 ? "transaction" : "transactions"}`}
@@ -473,7 +487,12 @@ export const AccountDetailPage = observer(function AccountDetailPage({
         renderItem={({ item }) => {
           if (item.kind === "header") {
             return (
-              <Text color="placeholder-color" fontSize={12} fontWeight="700" pt={6}>
+              <Text
+                color="placeholder-color"
+                fontSize={12}
+                fontWeight="700"
+                pt={6}
+              >
                 {item.label}
               </Text>
             );
@@ -484,7 +503,6 @@ export const AccountDetailPage = observer(function AccountDetailPage({
           const amountValue = isCredit
             ? Math.abs(tx.amount)
             : transactionDebitOutflow(tx);
-          const formattedAmount = `${isCredit ? "+" : "-"} ${formatCurrency(amountValue)}`;
           const counterparty = getTransactionCounterparty(tx);
           const txDate = getEffectiveTransactionDate(tx);
           const category = tx.category_id
@@ -512,7 +530,9 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                       size="md"
                       checked={isSelected}
                       bg={isSelected ? "accent-background" : "transparent"}
-                      borderColor={isSelected ? "accent-background" : "placeholder-color"}
+                      borderColor={
+                        isSelected ? "accent-background" : "placeholder-color"
+                      }
                       borderWidth={1.5}
                       accessibilityLabel={`Select transaction ${tx.id}`}
                       onCheckedChange={() => toggleTxSelection(tx.id)}
@@ -530,7 +550,11 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                   ) : null}
 
                   <YStack flex={1} gap={6}>
-                    <Text color="placeholder-color" fontSize={12} fontWeight="600">
+                    <Text
+                      color="placeholder-color"
+                      fontSize={12}
+                      fontWeight="600"
+                    >
                       {getBankShortLabel(tx.bank_id)}
                     </Text>
                     <Button
@@ -557,13 +581,14 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                   </YStack>
 
                   <YStack items="flex-end" gap={4}>
-                    <Text
+                    <EtbAmount
+                      amount={amountValue}
+                      prefix={isCredit ? "+ " : "- "}
                       color={isCredit ? "green-500" : "red"}
                       fontSize={15}
                       fontWeight="700"
-                    >
-                      {formattedAmount}
-                    </Text>
+                      logoSize={13}
+                    />
                     <Text
                       color="color"
                       fontSize={13}
@@ -770,7 +795,9 @@ export const AccountDetailPage = observer(function AccountDetailPage({
                           <Button
                             key={cat.id}
                             size="sm"
-                            bg={active ? "accent-background" : "background-hover"}
+                            bg={
+                              active ? "accent-background" : "background-hover"
+                            }
                             borderColor="border-color"
                             borderWidth={1}
                             onPress={() => toggleCategory(cat.id)}

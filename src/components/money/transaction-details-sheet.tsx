@@ -32,7 +32,8 @@ import {
 } from "@/utils/account_detail_selectors";
 import { resolveActivityAccountLabel } from "@/utils/activity_selectors";
 import { formatCalendarDateTime } from "@/utils/date_formatter";
-import { formatCurrency, getBankShortLabel } from "@/utils/formatters";
+import { EtbAmount } from "@/components/etb-currency-logo-white";
+import { getBankShortLabel } from "@/utils/formatters";
 import { transactionDebitOutflow } from "@/utils/transaction_amounts";
 
 export interface TransactionDetailsSheetProps {
@@ -47,22 +48,28 @@ function DetailRow({
   value,
 }: {
   readonly label: string;
-  readonly value: string;
+  readonly value: React.ReactNode;
 }) {
   return (
     <XStack py={10} items="center" justify="space-between" gap={12}>
       <Text color="placeholder-color" fontSize={13}>
         {label}
       </Text>
-      <Text
-        color="color"
-        fontSize={13}
-        fontWeight="600"
-        flex={1}
-        text="right"
-      >
-        {value}
-      </Text>
+      {typeof value === "string" ? (
+        <Text
+          color="color"
+          fontSize={13}
+          fontWeight="600"
+          flex={1}
+          text="right"
+        >
+          {value}
+        </Text>
+      ) : (
+        <XStack flex={1} justify="flex-end">
+          {value}
+        </XStack>
+      )}
     </XStack>
   );
 }
@@ -116,7 +123,6 @@ export const TransactionDetailsSheet = observer(
     const displayAmount = isCredit
       ? Math.abs(transaction.amount)
       : transactionDebitOutflow(transaction);
-    const amountLabel = `${isCredit ? "+" : "-"} ${formatCurrency(displayAmount)}`;
     const amountColor = isCredit ? "green-500" : "red";
 
     const counterparty = getTransactionCounterparty(transaction);
@@ -197,9 +203,14 @@ export const TransactionDetailsSheet = observer(
             </XStack>
 
             <YStack items="center" gap={4} py={6}>
-              <Text color={amountColor} fontSize={26} fontWeight="800">
-                {amountLabel}
-              </Text>
+              <EtbAmount
+                amount={displayAmount}
+                prefix={isCredit ? "+ " : "- "}
+                color={amountColor}
+                fontSize={26}
+                fontWeight="800"
+                logoSize={22}
+              />
               <Text color="placeholder-color" fontSize={14}>
                 {counterparty}
               </Text>
@@ -220,7 +231,15 @@ export const TransactionDetailsSheet = observer(
                     <Separator borderColor="border-color" />
                     <DetailRow
                       label="Balance After"
-                      value={formatCurrency(transaction.current_balance)}
+                      value={
+                        <EtbAmount
+                          amount={transaction.current_balance}
+                          color="color"
+                          fontSize={13}
+                          fontWeight="600"
+                          logoSize={12}
+                        />
+                      }
                     />
                   </>
                 ) : null}

@@ -6,7 +6,8 @@ import {
   assignUnassignedTransaction,
   dismissUnassignedTransaction,
 } from "@/services/sms_service";
-import { formatCurrency, getBankShortLabel } from "@/utils/formatters";
+import { EtbAmount } from "@/components/etb-currency-logo-white";
+import { getBankShortLabel } from "@/utils/formatters";
 import { observer } from "@legendapp/state/react";
 import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -105,9 +106,14 @@ export const UnassignedTransactionsView = observer(() => {
                         {tx.reference ?? "No reference"}
                       </Text>
                     </YStack>
-                    <Text color={amountColor} fontSize="4" fontWeight="700">
-                      {`${tx.type === "CREDIT" ? "+" : "-"}${formatCurrency(tx.amount)}`}
-                    </Text>
+                    <EtbAmount
+                      amount={tx.amount}
+                      prefix={tx.type === "CREDIT" ? "+" : "-"}
+                      color={amountColor}
+                      fontSize="4"
+                      fontWeight="700"
+                      logoSize={13}
+                    />
                   </XStack>
 
                   {sourceSmsBody ? (
