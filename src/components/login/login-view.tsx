@@ -3,6 +3,8 @@ import {
   BRAND_MARK_COLORS,
 } from "@/components/authentic-brand-logo";
 import { useGoogleSignIn } from "@/hooks/use-google-sign-in";
+import { businessContextBridgeState$ } from "@/services/business_context_bridge";
+import { useSelector } from "@legendapp/state/react";
 import { Image } from "expo-image";
 import { Link } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
@@ -56,7 +58,7 @@ function LegalLink({
       style={[
         font.regular,
         {
-          color: color.white,
+          color: color.khaki,
           fontSize: 12,
           lineHeight: 20,
           textDecorationLine: "underline",
@@ -73,11 +75,18 @@ export function LoginContent({ onGoogle, onSignIn }: Props) {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { errorMessage, isSigningIn, onSignInPress } = useGoogleSignIn();
+  const bridgeStatus = useSelector(() =>
+    businessContextBridgeState$.status.get(),
+  );
+  const bridgeError = useSelector(() =>
+    businessContextBridgeState$.lastError.get(),
+  );
+  const displayedError =
+    errorMessage ?? (bridgeStatus === "suspended" ? bridgeError : null);
 
-  // 36px at the 390px design width, scaled down on narrower phones
-  const headline = Math.min(64, (64 * width) / 390);
+  // 52px at the 390px design width, scaled down on narrower phones
+  const headline = Math.min(52, (52 * width) / 390);
   const handleGoogle = onGoogle ?? onSignInPress;
-  const handleSignIn = onSignIn ?? onSignInPress;
 
   return (
     <ScrollView
@@ -99,7 +108,7 @@ export function LoginContent({ onGoogle, onSignIn }: Props) {
             <AuthenticBrandLogo size={64} />
             <Text
               style={font.brand}
-              color={color.white}
+              color={color.khaki}
               fontSize={32}
               letterSpacing={-0.5}
             >
@@ -109,20 +118,20 @@ export function LoginContent({ onGoogle, onSignIn }: Props) {
 
           {/* Hero Section */}
           {/* <View grow={1} gap="14" py="16"> */}
-          <View grow={1} pt={68} gap={36} justify="center" pb={62}>
+          <View grow={1} pt={54} gap={28} justify="center" pb={62}>
             <RNText
               accessibilityRole="header"
               style={[
                 font.heading,
                 {
-                  color: color.white,
+                  color: color.grey,
                   fontSize: headline,
                   lineHeight: Math.round(headline * 1.1),
                   textTransform: "uppercase",
                 },
               ]}
             >
-              {"Your \nBusiness\nMoney.\n"}
+              {"Your\nDigital\nMoney.\n"}
               <RNText
                 style={[
                   font.heading,
@@ -149,7 +158,7 @@ export function LoginContent({ onGoogle, onSignIn }: Props) {
                 Every payment, every customer debt, every expense automatically
                 organized so you always know where your business stands.
               </RNText> */}
-            {/* <RNText
+            <RNText
               style={[
                 font.regular,
                 {
@@ -162,7 +171,7 @@ export function LoginContent({ onGoogle, onSignIn }: Props) {
               Every payment. Every expense. Every customer debt. All in one
               place, giving you complete control and a clear picture of your
               business finances.
-            </RNText> */}
+            </RNText>
           </View>
 
           {/* Bottom Actions & Legal */}
@@ -189,9 +198,9 @@ export function LoginContent({ onGoogle, onSignIn }: Props) {
                 alignItems: "center",
                 justifyContent: "center",
                 backgroundColor: color.black,
-                borderWidth: 1.5,
+                borderWidth: 1.25,
                 borderStyle: "solid",
-                borderColor: color.border,
+                borderColor: color.khaki,
                 opacity: isSigningIn ? 0.6 : pressed ? 0.7 : 1,
               })}
             >
@@ -202,13 +211,13 @@ export function LoginContent({ onGoogle, onSignIn }: Props) {
                   style={{ width: 20, height: 20 }}
                 />
 
-                <Text style={font.semi} color={color.white} fontSize={16}>
+                <Text style={font.semi} color={color.khaki} fontSize={16}>
                   {isSigningIn ? "Signing in..." : "Continue with Google"}
                 </Text>
               </View>
             </Pressable>
           </View>
-          {errorMessage ? (
+          {displayedError ? (
             <Card
               testID="login-error-card"
               p={12}
@@ -218,7 +227,7 @@ export function LoginContent({ onGoogle, onSignIn }: Props) {
               bg="background-hover"
             >
               <Text fontSize={13} color="red" text="center">
-                {errorMessage}
+                {displayedError}
               </Text>
             </Card>
           ) : null}
@@ -232,17 +241,16 @@ export function LoginContent({ onGoogle, onSignIn }: Props) {
             pb={16}
             mt={20}
           >
-            <Text style={font.regular} color={color.grey} fontSize={14}>
+            <Text style={font.regular} fontSize={14}>
               Are you a staff member?
             </Text>
             <Link
-              href="/"
+              href="/staff-login"
               testID="sign-in-link-button"
               accessibilityRole="button"
               disabled={isSigningIn}
-              onPress={handleSignIn}
+              onPress={onSignIn}
               style={{
-                // height: 44,
                 paddingHorizontal: 4,
                 justifyContent: "center",
                 opacity: 1,
@@ -250,7 +258,7 @@ export function LoginContent({ onGoogle, onSignIn }: Props) {
             >
               <Text
                 style={font.bold}
-                color={color.white}
+                color={color.khaki}
                 fontSize={14}
                 textDecorationLine="underline"
               >

@@ -82,6 +82,52 @@ export const BUSINESS_MEMBER_STATUSES = ["active", "suspended"] as const;
 export type BusinessMemberStatus = (typeof BUSINESS_MEMBER_STATUSES)[number];
 
 /**
+ * Returns `true` for staff roles (`cashier`, `viewer`) whose device
+ * registration/heartbeat use `SECURITY DEFINER` RPCs and whose SMS ingestion is
+ * gated by `is_sms_source`.
+ */
+export function isRestrictedStaffRole(
+  role: BusinessMemberRole | string | null | undefined,
+): boolean {
+  return role === "cashier" || role === "viewer";
+}
+
+export type ActiveBusinessMemberProfile = Pick<
+  BusinessMember,
+  "id" | "business_id" | "display_name" | "is_sms_source" | "must_change_password"
+> & {
+  role: BusinessMemberRole;
+  status: BusinessMemberStatus;
+  transaction_visibility_window: TransactionVisibilityWindow;
+};
+
+export const staffLoginFormSchema = z.object({
+  staffEmail: z
+    .string()
+    .trim()
+    .min(1, "Staff email is required")
+    .email("Enter a valid staff email (e.g. name@shop.com)"),
+  password: z.string().min(1, "Password is required"),
+});
+
+export type StaffLoginFormValues = z.infer<typeof staffLoginFormSchema>;
+
+export const setPasswordFormSchema = z
+  .object({
+    newPassword: z
+      .string()
+      .min(6, "Password must be at least 6 characters")
+      .max(128, "Password must be 128 characters or fewer"),
+    confirmPassword: z.string().min(1, "Please confirm your password"),
+  })
+  .refine((values) => values.newPassword === values.confirmPassword, {
+    message: "Passwords do not match",
+    path: ["confirmPassword"],
+  });
+
+export type SetPasswordFormValues = z.infer<typeof setPasswordFormSchema>;
+
+/**
  * Normalizes a staff name or username into a valid lowercase email local part.
  */
 export function normalizeStaffLocalPart(name: string): string {

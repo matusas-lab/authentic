@@ -144,6 +144,7 @@ export function clearBusinessContext(): void {
     businessProvider$.branches.set({});
     businessProvider$.activeBusinessId.set(null);
     businessProvider$.activeBranchId.set(null);
+    businessProvider$.activeMember.set(null);
     accountProvider$.byId.set({});
     transactionProvider$.byId.set({});
     categoryProvider$.byId.set({});

@@ -5,6 +5,11 @@ import type { Tables } from "../lib/supabase/database.types";
 import type { Account } from "../models/account";
 import type { Branch } from "../models/branch";
 import type { Business } from "../models/business";
+import {
+  type ActiveBusinessMemberProfile,
+  isRestrictedStaffRole,
+} from "../models/business_member";
+import { DEVICE_TYPES } from "../models/device";
 import { accountProvider$ } from "../providers/account_provider";
 import { businessProvider$ } from "../providers/business_provider";
 import { unassignedTransactions$ } from "../providers/transaction_provider";
@@ -24,11 +29,16 @@ import {
 } from "../repositories/supabase_remote_plugin";
 import {
   type AuthClientPort,
+  fetchBusinessMembershipForUser,
   onAuthStateChange,
   signOut,
 } from "./auth_service";
 import { recordDiagnostic } from "../utils/device_diagnostics";
-import { registerCurrentDevice } from "./device_registration_service";
+import {
+  createSupabaseCashierRegistrar,
+  registerCurrentDevice,
+  type RegisterDeviceOptions,
+} from "./device_registration_service";
 import { isNetworkOnline } from "./network_service";
 import {
   clearLastSmsCatchupAt,
@@ -40,6 +50,9 @@ export type BranchMembership = Pick<
   "id" | "business_id" | "branch_id" | "member_id" | "is_active"
 >;
 
+export const SUSPENDED_STAFF_MESSAGE =
+  "Your staff account has been suspended. Contact your business owner or administrator.";
+
 export interface BusinessContextBridgeState {
   status:
     | "idle"
@@ -48,6 +61,7 @@ export interface BusinessContextBridgeState {
     | "restored_offline"
     | "needs_onboarding"
     | "offline_no_cache"
+    | "suspended"
     | "signed_out";
   needsOnboarding: boolean;
   lastError: string | null;
@@ -88,6 +102,13 @@ export interface BusinessContextBridgePort {
     data: Account[] | null;
     error: { message: string } | null;
   }>;
+  fetchBusinessMembership?: (
+    userId: string,
+    businessId?: string,
+  ) => Promise<{
+    data: ActiveBusinessMemberProfile | null;
+    error: { message: string } | null;
+  }>;
 }
 
 export type RestoreBusinessContextResult =
@@ -100,6 +121,10 @@ export type RestoreBusinessContextResult =
   | {
       status: "needs_onboarding";
       userId: string;
+    }
+  | {
+      status: "suspended";
+      message: string;
     }
   | {
       status: "unauthenticated";
@@ -171,6 +196,16 @@ function getDefaultBridgePort(): BusinessContextBridgePort {
       return {
         data: (data as Account[] | null) ?? null,
         error: error ? { message: error.message } : null,
+      };
+    },
+    fetchBusinessMembership: async (userId: string, businessId?: string) => {
+      const { member, errorMessage } = await fetchBusinessMembershipForUser(
+        userId,
+        businessId,
+      );
+      return {
+        data: member,
+        error: errorMessage ? { message: errorMessage } : null,
       };
     },
   };
@@ -263,11 +298,16 @@ function resolveActiveBranchId(params: {
   return pickMainOrFirstBranchId(branches);
 }
 
-function resetBridgeToSignedOut(): void {
+function resetBridgeToSignedOut(options?: {
+  status?: BusinessContextBridgeState["status"];
+  lastError?: string | null;
+}): void {
   clearBusinessContext();
   clearDeviceSessionState();
-  setBridgeStatus("signed_out");
-  logBridge("signed_out");
+  setBridgeStatus(options?.status ?? "signed_out", {
+    lastError: options?.lastError ?? null,
+  });
+  logBridge(options?.status ?? "signed_out");
 }
 
 async function resolveAuthenticatedUserId(
@@ -414,9 +454,26 @@ let inFlightRestore: Promise<RestoreBusinessContextResult> | null = null;
  * Restores the authenticated owner's active business and branch from Supabase
  * (or falls back to MMKV-persisted `businessProvider$` state when offline).
  */
+async function rejectSuspendedMember(
+  signOutFn?: () => Promise<{ ok: boolean; errorMessage: string | null }>,
+): Promise<RestoreBusinessContextResult> {
+  const performSignOut = signOutFn ?? (() => signOut());
+  await performSignOut().catch(() => {});
+  resetBridgeToSignedOut({
+    status: "suspended",
+    lastError: SUSPENDED_STAFF_MESSAGE,
+  });
+  return {
+    status: "suspended",
+    message: SUSPENDED_STAFF_MESSAGE,
+  };
+}
+
 export async function restoreActiveBusinessContext(options?: {
   client?: BusinessContextBridgePort;
   flushSync?: () => Promise<unknown>;
+  signOutFn?: () => Promise<{ ok: boolean; errorMessage: string | null }>;
+  cashierRegistrar?: RegisterDeviceOptions["cashierRegistrar"];
 }): Promise<RestoreBusinessContextResult> {
   if (inFlightRestore && !options?.client) {
     return inFlightRestore;
@@ -434,6 +491,17 @@ export async function restoreActiveBusinessContext(options?: {
     }
 
     try {
+      let resolvedMember: ActiveBusinessMemberProfile | null = null;
+      if (client.fetchBusinessMembership) {
+        const memberRes = await client.fetchBusinessMembership(userId);
+        if (!memberRes.error && memberRes.data) {
+          if (memberRes.data.status === "suspended") {
+            return rejectSuspendedMember(options?.signOutFn);
+          }
+          resolvedMember = memberRes.data;
+        }
+      }
+
       const businessesRes = await client.fetchBusinesses();
       if (businessesRes.error || !businessesRes.data) {
         return resolveOfflineFallback(
@@ -483,6 +551,22 @@ export async function restoreActiveBusinessContext(options?: {
         currentBranchId: businessProvider$.activeBranchId.peek(),
       });
 
+      if (
+        client.fetchBusinessMembership &&
+        (!resolvedMember || resolvedMember.business_id !== activeBusiness.id)
+      ) {
+        const scopedMemberRes = await client.fetchBusinessMembership(
+          userId,
+          activeBusiness.id,
+        );
+        if (!scopedMemberRes.error && scopedMemberRes.data) {
+          if (scopedMemberRes.data.status === "suspended") {
+            return rejectSuspendedMember(options?.signOutFn);
+          }
+          resolvedMember = scopedMemberRes.data;
+        }
+      }
+
       const businessMap: Record<string, Business> = {};
       for (const biz of businesses) {
         businessMap[biz.id] = biz;
@@ -495,6 +579,9 @@ export async function restoreActiveBusinessContext(options?: {
       batch(() => {
         businessProvider$.businesses.set(businessMap);
         businessProvider$.branches.set(branchMap);
+        if (resolvedMember) {
+          businessProvider$.activeMember.set(resolvedMember);
+        }
         // Note: setting activeBusinessId allows HomeDashboard to mount before
         // hydrateBusinessAccounts() resolves; catch-up effects must gate on accounts.
         activateBusinessContext({
@@ -513,9 +600,20 @@ export async function restoreActiveBusinessContext(options?: {
         },
       );
 
+      const isRestrictedStaff = isRestrictedStaffRole(resolvedMember?.role);
+      const deviceType = isRestrictedStaff
+        ? resolvedMember?.is_sms_source
+          ? DEVICE_TYPES.smsSource
+          : DEVICE_TYPES.cashierTerminal
+        : DEVICE_TYPES.smsSource;
+
       void registerCurrentDevice({
         businessId: activeBusiness.id,
         branchId: activeBranchId,
+        deviceType,
+        cashierRegistrar: isRestrictedStaff
+          ? (options?.cashierRegistrar ?? createSupabaseCashierRegistrar())
+          : undefined,
       }).catch(() => {});
 
       logBridge("restored_remote", {
@@ -638,7 +736,9 @@ export function startAuthBusinessContextBridge(options?: {
         options?.onAuthChange?.("TOKEN_REFRESHED");
       },
       onSignedOut: () => {
-        resetBridgeToSignedOut();
+        if (businessContextBridgeState$.status.peek() !== "suspended") {
+          resetBridgeToSignedOut();
+        }
         options?.onAuthChange?.("SIGNED_OUT");
       },
       onUserDeleted: () => {

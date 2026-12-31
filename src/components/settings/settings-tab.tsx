@@ -14,6 +14,7 @@ import {
 } from "tamagui";
 
 import { CalendarPickerSheet } from "@/components/settings/calendar-picker-sheet";
+import { ChangePasswordSheet } from "@/components/settings/change-password-sheet";
 import { CreateStaffSheet } from "@/components/settings/create-staff-sheet";
 import { getBusinessSuspensionReasonLabel } from "@/models/business";
 import { authState$ } from "@/providers/auth_provider";
@@ -148,6 +149,7 @@ export const SettingsTab = observer(function SettingsTab() {
 
   const [calendarSheetOpen, setCalendarSheetOpen] = useState(false);
   const [createStaffSheetOpen, setCreateStaffSheetOpen] = useState(false);
+  const [changePasswordSheetOpen, setChangePasswordSheetOpen] = useState(false);
   const [reactivationFeedback, setReactivationFeedback] = useState<
     string | null
   >(null);
@@ -480,6 +482,20 @@ export const SettingsTab = observer(function SettingsTab() {
             onPress={() => router.push("/tools")}
             testID="settings-tools-row"
           />
+
+          <PreferenceRow
+            icon={{
+              ios: "key.fill",
+              android: "key",
+              web: "key",
+            }}
+            iconTint={theme["accent-color"]?.val}
+            iconBg="accent-background"
+            title="Change Password"
+            subtitle="Update your staff sign-in password"
+            onPress={() => setChangePasswordSheetOpen(true)}
+            testID="settings-change-password-row"
+          />
         </YStack>
       </ScrollView>
 
@@ -492,6 +508,11 @@ export const SettingsTab = observer(function SettingsTab() {
       <CreateStaffSheet
         open={createStaffSheetOpen}
         onOpenChange={setCreateStaffSheetOpen}
+      />
+
+      <ChangePasswordSheet
+        open={changePasswordSheetOpen}
+        onOpenChange={setChangePasswordSheetOpen}
       />
     </SafeAreaContainer>
   );

@@ -254,6 +254,9 @@ describe("M4T9-3 Live Business status badge & owner reactivation request card", 
         role: "owner",
         display_name: "Owner",
         status: "active",
+        transaction_visibility_window: "lifetime",
+        is_sms_source: false,
+        must_change_password: false,
       },
       isLoading: false,
     });
@@ -328,6 +331,9 @@ describe("M4T9-3 Live Business status badge & owner reactivation request card", 
         role: "cashier",
         display_name: "Cashier",
         status: "active",
+        transaction_visibility_window: "1_day",
+        is_sms_source: false,
+        must_change_password: false,
       });
     });
 
@@ -404,6 +410,9 @@ describe("M5T2 Owner Settings — Create Staff Sheet", () => {
       role: "owner",
       display_name: "Owner",
       status: "active",
+      transaction_visibility_window: "lifetime",
+      is_sms_source: false,
+      must_change_password: false,
     });
   });
 
@@ -428,6 +437,9 @@ describe("M5T2 Owner Settings — Create Staff Sheet", () => {
         role: "admin",
         display_name: "Admin",
         status: "active",
+        transaction_visibility_window: "lifetime",
+        is_sms_source: false,
+        must_change_password: false,
       });
     });
     expect(screen.getByTestId("settings-staff-management-row")).toBeTruthy();
@@ -439,6 +451,9 @@ describe("M5T2 Owner Settings — Create Staff Sheet", () => {
         role: "cashier",
         display_name: "Cashier",
         status: "active",
+        transaction_visibility_window: "1_day",
+        is_sms_source: false,
+        must_change_password: false,
       });
     });
     expect(screen.queryByTestId("settings-staff-management-row")).toBeNull();

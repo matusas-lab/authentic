@@ -46,7 +46,10 @@ import {
 import { createTransactionSourceSmsRecord } from "../models/transaction_source_sms";
 import { accountProvider$ } from "../providers/account_provider";
 import { autoCategoryRuleProvider$ } from "../providers/auto_category_rule_provider";
-import { businessProvider$ } from "../providers/business_provider";
+import {
+  businessProvider$,
+  isSmsIngestionAllowedForMember,
+} from "../providers/business_provider";
 import type { BusinessMemberRole } from "../providers/notification_settings_provider";
 import { transactionProvider$ } from "../providers/transaction_provider";
 import {
@@ -332,6 +335,10 @@ export async function onBackgroundMessage(
       return null;
     }
 
+    if (!isSmsIngestionAllowedForMember(businessProvider$.activeMember.peek())) {
+      return null;
+    }
+
     const address = message.originatingAddress;
     const body = message.body;
     if (!body || !address) {
@@ -488,6 +495,15 @@ export async function startSmsIngestion(options?: {
   stop: () => void;
 }> {
   const ports = options?.ports;
+  if (!isSmsIngestionAllowedForMember(businessProvider$.activeMember.peek())) {
+    return {
+      granted: false,
+      errorCode: null,
+      errorMessage: null,
+      stop: () => {},
+    };
+  }
+
   const checkPerm =
     ports?.smsListener?.checkPermission ?? checkSmsPermissionAsync;
   const requestPerm =

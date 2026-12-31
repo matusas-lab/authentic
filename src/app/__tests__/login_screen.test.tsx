@@ -2,6 +2,10 @@ import React from "react";
 import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import * as WebBrowser from "expo-web-browser";
 import { signInWithGoogle } from "@/services/auth_service";
+import {
+  SUSPENDED_STAFF_MESSAGE,
+  businessContextBridgeState$,
+} from "@/services/business_context_bridge";
 import LoginScreen from "../login";
 
 jest.mock("tamagui", () => {
@@ -75,12 +79,14 @@ jest.mock("expo-router", () => {
     Stack: { Screen: () => null },
     Link: ({
       children,
+      href,
       onPress,
       disabled,
       testID,
       accessibilityRole,
     }: {
       children?: React.ReactNode;
+      href?: string;
       onPress?: () => void;
       disabled?: boolean;
       testID?: string;
@@ -88,6 +94,7 @@ jest.mock("expo-router", () => {
     }) => (
       <mockRN.Pressable
         testID={testID}
+        accessibilityHint={href}
         onPress={onPress}
         disabled={disabled}
         accessibilityRole={accessibilityRole}
@@ -123,6 +130,11 @@ jest.mock("@/services/auth_service", () => ({
 describe("LoginScreen (M4T6)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    businessContextBridgeState$.set({
+      status: "idle",
+      needsOnboarding: false,
+      lastError: null,
+    });
   });
 
   it("renders Authentic Brand logo, hero copy, and triggers signInWithGoogle from Continue with Google", async () => {
@@ -130,7 +142,7 @@ describe("LoginScreen (M4T6)", () => {
 
     expect(screen.getByTestId("authentic-brand-logo")).toBeTruthy();
     expect(screen.getAllByText("Authentic").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/Your\s+Business\s+Money\./i)).toBeTruthy();
+    expect(screen.getByText(/Your\s+(Business|Digital)\s+Money\./i)).toBeTruthy();
     expect(screen.getByText(/Under\s+Control\./i)).toBeTruthy();
 
     const googleBtn = screen.getByText("Continue with Google");
@@ -141,13 +153,14 @@ describe("LoginScreen (M4T6)", () => {
     });
   });
 
-  it("triggers signInWithGoogle from Sign in here CTA", async () => {
+  it("links Sign in here CTA to /staff-login without triggering Google sign-in", async () => {
     const screen = await render(<LoginScreen />);
 
+    const link = screen.getByTestId("sign-in-link-button");
+    expect(link.props.accessibilityHint).toBe("/staff-login");
+
     await fireEvent.press(screen.getByText("Sign in here"));
-    await waitFor(() => {
-      expect(signInWithGoogle).toHaveBeenCalledTimes(1);
-    });
+    expect(signInWithGoogle).not.toHaveBeenCalled();
   });
 
   it("opens legal links in WebBrowser", async () => {
@@ -232,5 +245,17 @@ describe("LoginScreen (M4T6)", () => {
         ),
       ).toBeTruthy();
     });
+  });
+
+  it("displays the suspended-member banner when bridge status is suspended", async () => {
+    businessContextBridgeState$.set({
+      status: "suspended",
+      needsOnboarding: false,
+      lastError: SUSPENDED_STAFF_MESSAGE,
+    });
+
+    const screen = await render(<LoginScreen />);
+    expect(screen.getByTestId("login-error-card")).toBeTruthy();
+    expect(screen.getByText(SUSPENDED_STAFF_MESSAGE)).toBeTruthy();
   });
 });

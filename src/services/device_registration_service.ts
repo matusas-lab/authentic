@@ -2,6 +2,7 @@ import * as ExpoDevice from "expo-device";
 import * as Network from "expo-network";
 import { supabase } from "../lib/supabase/client";
 import { nowIsoString } from "../models/_id";
+import { isRestrictedStaffRole } from "../models/business_member";
 import {
   buildDeviceName,
   type Device,
@@ -71,6 +72,14 @@ export interface RegisterDeviceOptions {
     accountIds?: readonly string[];
   }) => Promise<{ deviceId: string }>;
   /**
+   * M5 extension hook for `cashier` / `viewer` heartbeat via `SECURITY DEFINER` RPC.
+   */
+  cashierHeartbeat?: (params: {
+    businessId: string;
+    deviceId: string;
+    lastSeenAt: string;
+  }) => Promise<void>;
+  /**
    * Post-MVP extension hook for persisting `device_bank_accounts` links.
    */
   onLinkAccounts?: (params: {
@@ -96,7 +105,7 @@ export type RegisterDeviceResult =
     }
   | {
       status: "skipped";
-      reason: "preauth_or_no_business" | "unauthenticated";
+      reason: "preauth_or_no_business" | "unauthenticated" | "revoked";
     };
 
 export type HeartbeatResult =
@@ -115,6 +124,62 @@ export type HeartbeatResult =
     };
 
 let lastSuccessfulHeartbeatMs = 0;
+
+/**
+ * Creates the default `cashierRegistrar` backed by Supabase's
+ * `register_cashier_device` `SECURITY DEFINER` RPC.
+ */
+export function createSupabaseCashierRegistrar(): NonNullable<
+  RegisterDeviceOptions["cashierRegistrar"]
+> {
+  return async ({ businessId, branchId, deviceKey, payload }) => {
+    const { data, error } = await supabase.rpc("register_cashier_device", {
+      p_business_id: businessId,
+      p_branch_id: branchId ?? undefined,
+      p_device_key: deviceKey,
+      p_device_name: payload.device_name,
+      p_platform: payload.platform,
+      p_os_version: payload.os_version ?? undefined,
+      p_api_level: payload.api_level ?? undefined,
+      p_app_version: payload.app_version ?? undefined,
+      p_device_manufacturer: payload.device_manufacturer ?? undefined,
+      p_device_model: payload.device_model ?? undefined,
+    });
+    if (error) {
+      throw new Error(error.message);
+    }
+    const result = data as { device_id?: string } | null;
+    if (!result?.device_id) {
+      throw new Error("register_cashier_device did not return device_id");
+    }
+    return { deviceId: result.device_id };
+  };
+}
+
+export async function sendCashierDeviceHeartbeat(params: {
+  businessId: string;
+  deviceId: string;
+  lastSeenAt: string;
+}): Promise<void> {
+  const { error } = await supabase.rpc("update_cashier_device_heartbeat", {
+    p_business_id: params.businessId,
+    p_device_id: params.deviceId,
+    p_last_seen_at: params.lastSeenAt,
+  });
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+/**
+ * Creates the default `cashierHeartbeat` backed by Supabase's
+ * `update_cashier_device_heartbeat` `SECURITY DEFINER` RPC.
+ */
+export function createSupabaseCashierHeartbeat(): NonNullable<
+  RegisterDeviceOptions["cashierHeartbeat"]
+> {
+  return sendCashierDeviceHeartbeat;
+}
 
 function getDefaultDeviceRegistrationPort(): DeviceRegistrationPort {
   return {
@@ -318,8 +383,15 @@ export async function registerCurrentDevice(
       now: timestamp,
     });
 
-    if (options.cashierRegistrar) {
-      const { deviceId } = await options.cashierRegistrar({
+    const cashierRegistrar =
+      options.cashierRegistrar ??
+      (isRestrictedStaffRole(businessProvider$.activeMember.peek()?.role) &&
+      !options.client
+        ? createSupabaseCashierRegistrar()
+        : undefined);
+
+    if (cashierRegistrar) {
+      const { deviceId } = await cashierRegistrar({
         businessId,
         branchId: branchId ?? null,
         deviceKey,
@@ -402,6 +474,7 @@ export async function registerCurrentDevice(
       deviceKey,
     };
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
     recordDiagnostic({
       category: "sync",
       severity: "warn",
@@ -409,6 +482,10 @@ export async function registerCurrentDevice(
       error: err,
       context: { businessId, deviceType },
     });
+    if (/revoked/i.test(message)) {
+      setPendingDeviceRegistration(null);
+      return { status: "skipped", reason: "revoked" };
+    }
     return queueOffline();
   }
 }
@@ -468,8 +545,24 @@ export async function sendDeviceHeartbeat(
   }
 
   const client = options.client ?? getDefaultDeviceRegistrationPort();
+  const activeMember = businessProvider$.activeMember.peek();
+  const isCashierOrViewer = isRestrictedStaffRole(activeMember?.role);
   try {
-    await client.updateHeartbeat(deviceId, timestamp);
+    if (options.cashierHeartbeat) {
+      await options.cashierHeartbeat({
+        businessId,
+        deviceId,
+        lastSeenAt: timestamp,
+      });
+    } else if (isCashierOrViewer && !options.client) {
+      await sendCashierDeviceHeartbeat({
+        businessId,
+        deviceId,
+        lastSeenAt: timestamp,
+      });
+    } else {
+      await client.updateHeartbeat(deviceId, timestamp);
+    }
     setPendingDeviceHeartbeat(null);
     lastSuccessfulHeartbeatMs = Date.now();
     return {

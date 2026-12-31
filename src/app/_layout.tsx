@@ -15,6 +15,8 @@ import { useAuthContext } from "@/hooks/use-auth-context";
 import AuthProvider from "@/providers/auth_provider";
 import {
   businessProvider$,
+  canIngestSms$,
+  mustChangePassword$,
   resolveTamaguiThemeName,
   themeMode$,
 } from "@/providers/business_provider";
@@ -106,6 +108,8 @@ function useBusinessGate() {
   const activeBusinessId = useSelector(() =>
     businessProvider$.activeBusinessId.get(),
   );
+  const mustChangePassword = useSelector(() => mustChangePassword$.get());
+  const canIngestSms = useSelector(() => canIngestSms$.get());
   const hasRealBusiness = isRealAuthenticatedBusinessId(activeBusinessId);
   const isRestoringBusiness =
     isLoggedIn &&
@@ -118,6 +122,8 @@ function useBusinessGate() {
     isAuthLoading,
     needsOnboarding,
     hasRealBusiness,
+    mustChangePassword,
+    canIngestSms,
     bridgeStatus,
     hasActiveBusiness: isLoggedIn && !needsOnboarding && hasRealBusiness,
     isRestoringBusiness,
@@ -128,13 +134,21 @@ function useRootSyncAndSmsEffects(params: {
   phase: string;
   effectiveAuthStatus: string;
   hasActiveBusiness: boolean;
+  mustChangePassword: boolean;
+  canIngestSms: boolean;
   bridgeStatus: string;
 }) {
-  const { phase, effectiveAuthStatus, hasActiveBusiness, bridgeStatus } =
-    params;
+  const {
+    phase,
+    effectiveAuthStatus,
+    hasActiveBusiness,
+    mustChangePassword,
+    canIngestSms,
+    bridgeStatus,
+  } = params;
 
   useEffect(() => {
-    if (phase !== "ready" || !hasActiveBusiness) return;
+    if (phase !== "ready" || !hasActiveBusiness || mustChangePassword) return;
 
     const handle = startRemoteSyncListener({ syncCatalogsOnStart: false });
     const notifSub = startNotificationResponseListener();
@@ -142,13 +156,15 @@ function useRootSyncAndSmsEffects(params: {
       handle.stop();
       notifSub.remove();
     };
-  }, [phase, hasActiveBusiness]);
+  }, [phase, hasActiveBusiness, mustChangePassword]);
 
   useEffect(() => {
     if (
       phase !== "ready" ||
       effectiveAuthStatus !== "unlocked" ||
       !hasActiveBusiness ||
+      mustChangePassword ||
+      !canIngestSms ||
       bridgeStatus === "restoring"
     ) {
       return;
@@ -186,12 +202,24 @@ function useRootSyncAndSmsEffects(params: {
       cancelled = true;
       stopIngestion?.();
     };
-  }, [phase, effectiveAuthStatus, hasActiveBusiness, bridgeStatus]);
+  }, [
+    phase,
+    effectiveAuthStatus,
+    hasActiveBusiness,
+    mustChangePassword,
+    canIngestSms,
+    bridgeStatus,
+  ]);
 }
 
 function RootNavigator() {
-  const { isLoggedIn, needsOnboarding, hasRealBusiness, isRestoringBusiness } =
-    useBusinessGate();
+  const {
+    isLoggedIn,
+    needsOnboarding,
+    hasRealBusiness,
+    mustChangePassword,
+    isRestoringBusiness,
+  } = useBusinessGate();
 
   if (isRestoringBusiness) {
     return (
@@ -217,18 +245,34 @@ function RootNavigator() {
   return (
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Protected
-        guard={isLoggedIn && !needsOnboarding && hasRealBusiness}
+        guard={
+          isLoggedIn &&
+          !needsOnboarding &&
+          hasRealBusiness &&
+          !mustChangePassword
+        }
       >
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="bank/[bankId]" />
         <Stack.Screen name="account/[accountId]" />
         <Stack.Screen name="reparse-outcome" />
       </Stack.Protected>
+      <Stack.Protected
+        guard={
+          isLoggedIn &&
+          !needsOnboarding &&
+          hasRealBusiness &&
+          mustChangePassword
+        }
+      >
+        <Stack.Screen name="set-password" options={{ headerShown: false }} />
+      </Stack.Protected>
       <Stack.Protected guard={isLoggedIn && needsOnboarding}>
         <Stack.Screen name="onboarding" options={{ headerShown: false }} />
       </Stack.Protected>
       <Stack.Protected guard={!isLoggedIn}>
         <Stack.Screen name="login" options={{ headerShown: false }} />
+        <Stack.Screen name="staff-login" options={{ headerShown: false }} />
       </Stack.Protected>
       <Stack.Screen name="google-auth" options={{ headerShown: false }} />
     </Stack>
@@ -236,8 +280,14 @@ function RootNavigator() {
 }
 
 function RootLayoutShell({ themeName }: { themeName: "dark" | "light" }) {
-  const { isLoggedIn, isAuthLoading, hasActiveBusiness, bridgeStatus } =
-    useBusinessGate();
+  const {
+    isLoggedIn,
+    isAuthLoading,
+    hasActiveBusiness,
+    mustChangePassword,
+    canIngestSms,
+    bridgeStatus,
+  } = useBusinessGate();
 
   const [fontsLoaded, fontError] = useFonts({
     Inter_400Regular,
@@ -394,6 +444,8 @@ function RootLayoutShell({ themeName }: { themeName: "dark" | "light" }) {
     phase,
     effectiveAuthStatus,
     hasActiveBusiness,
+    mustChangePassword,
+    canIngestSms,
     bridgeStatus,
   });
 

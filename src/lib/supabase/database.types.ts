@@ -1143,6 +1143,7 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      complete_staff_password_rotation: { Args: Record<PropertyKey, never>; Returns: boolean }
       is_staff_email_taken: { Args: { p_email: string }; Returns: boolean }
       onboard_owner_business: {
         Args: {
@@ -1156,6 +1157,29 @@ export type Database = {
           p_timezone?: string
         }
         Returns: Json
+      }
+      register_cashier_device: {
+        Args: {
+          p_api_level?: number
+          p_app_version?: string
+          p_branch_id?: string
+          p_business_id: string
+          p_device_key?: string
+          p_device_manufacturer?: string
+          p_device_model?: string
+          p_device_name?: string
+          p_os_version?: string
+          p_platform?: string
+        }
+        Returns: Json
+      }
+      update_cashier_device_heartbeat: {
+        Args: {
+          p_business_id: string
+          p_device_id: string
+          p_last_seen_at?: string
+        }
+        Returns: boolean
       }
     }
     Enums: {

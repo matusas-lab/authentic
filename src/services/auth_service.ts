@@ -1,5 +1,7 @@
 import { expo } from "@/../app.json";
 import { supabase } from "@/lib/supabase/client";
+import type { ActiveBusinessMemberProfile } from "@/models/business_member";
+import { businessProvider$ } from "@/providers/business_provider";
 import { formatUserFriendlyError } from "@/utils/error_formatter";
 import {
   GoogleSignin,
@@ -28,6 +30,13 @@ export interface AuthClientPort {
     provider: "google";
     token: string;
   }) => Promise<{ data: { session: Session | null }; error: AuthError | null }>;
+  signInWithPassword?: (credentials: {
+    email: string;
+    password: string;
+  }) => Promise<{ data: { session: Session | null }; error: AuthError | null }>;
+  updateUser?: (attributes: {
+    password?: string;
+  }) => Promise<{ data: { user: unknown }; error: AuthError | null }>;
   signInWithOAuth: (params: {
     provider: "google";
     options: {
@@ -398,12 +407,159 @@ export async function getAuthClaims(): Promise<{
   }
 }
 
-export interface ActiveBusinessMemberProfile {
-  id: string;
-  business_id: string;
-  role: string;
-  display_name: string;
-  status: string;
+export type { ActiveBusinessMemberProfile };
+
+export type StaffSignInResult =
+  | { status: "signed_in"; session: Session }
+  | { status: "error"; message: string };
+
+/**
+ * Signs in a staff member using Odoo-style 2-field credentials
+ * (`<name>@<normalized_code>.com` + `password`).
+ */
+export async function signInWithStaffCredentials(
+  params: { staffEmail: string; password: string },
+  options?: { auth?: AuthClientPort },
+): Promise<StaffSignInResult> {
+  const auth = options?.auth ?? getDefaultAuthPort();
+  if (!auth.signInWithPassword) {
+    return {
+      status: "error",
+      message: "Password sign-in is not available.",
+    };
+  }
+
+  const email = params.staffEmail.trim().toLowerCase();
+  try {
+    const { data, error } = await auth.signInWithPassword({
+      email,
+      password: params.password,
+    });
+    if (error || !data.session) {
+      const rawMessage = error?.message ?? "Invalid login credentials";
+      const friendly = /invalid login credentials/i.test(rawMessage)
+        ? "Invalid staff email or password. Please check your credentials and try again."
+        : formatUserFriendlyAuthError(rawMessage);
+      return {
+        status: "error",
+        message: friendly,
+      };
+    }
+
+    return {
+      status: "signed_in",
+      session: data.session,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: formatUserFriendlyAuthError(err),
+    };
+  }
+}
+
+/**
+ * Updates the signed-in user's password via Supabase Auth and clears
+ * `must_change_password` via `complete_staff_password_rotation` RPC when
+ * requested (default `true`).
+ */
+export async function updateStaffPassword(
+  params: { newPassword: string; clearMustChangePassword?: boolean },
+  options?: {
+    auth?: AuthClientPort;
+    clearMustChangeRpc?: () => Promise<{ error: { message: string } | null }>;
+  },
+): Promise<{ ok: boolean; errorMessage: string | null }> {
+  const auth = options?.auth ?? getDefaultAuthPort();
+  if (!auth.updateUser) {
+    return {
+      ok: false,
+      errorMessage: "Password update is not available.",
+    };
+  }
+
+  try {
+    const { error } = await auth.updateUser({ password: params.newPassword });
+    if (error) {
+      return {
+        ok: false,
+        errorMessage: formatUserFriendlyAuthError(error.message),
+      };
+    }
+
+    if (params.clearMustChangePassword !== false) {
+      const clearRpc =
+        options?.clearMustChangeRpc ??
+        (async () => {
+          const res = await supabase.rpc("complete_staff_password_rotation");
+          return { error: res.error ? { message: res.error.message } : null };
+        });
+
+      const rpcRes = await clearRpc();
+      if (rpcRes.error) {
+        return {
+          ok: false,
+          errorMessage: formatUserFriendlyAuthError(rpcRes.error.message),
+        };
+      }
+
+      const currentMember = businessProvider$.activeMember.peek();
+      if (currentMember) {
+        businessProvider$.activeMember.set({
+          ...currentMember,
+          must_change_password: false,
+        });
+      }
+    }
+
+    return { ok: true, errorMessage: null };
+  } catch (err) {
+    return {
+      ok: false,
+      errorMessage: formatUserFriendlyAuthError(err),
+    };
+  }
+}
+
+const BUSINESS_MEMBER_SELECT_COLUMNS =
+  "id, business_id, role, display_name, status, transaction_visibility_window, is_sms_source, must_change_password";
+
+export async function fetchBusinessMembershipForUser(
+  userId: string,
+  businessId?: string,
+): Promise<{
+  member: ActiveBusinessMemberProfile | null;
+  errorMessage: string | null;
+}> {
+  try {
+    let query = supabase
+      .from("business_members")
+      .select(BUSINESS_MEMBER_SELECT_COLUMNS)
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true });
+
+    if (typeof (query as { limit?: unknown }).limit === "function") {
+      query = query.limit(1);
+    }
+
+    if (businessId) {
+      query = query.eq("business_id", businessId);
+    }
+
+    const { data, error } = await query.maybeSingle();
+    if (error) {
+      return { member: null, errorMessage: error.message };
+    }
+    return {
+      member: (data as ActiveBusinessMemberProfile | null) ?? null,
+      errorMessage: null,
+    };
+  } catch (err) {
+    return {
+      member: null,
+      errorMessage: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export async function fetchActiveBusinessMembership(
@@ -411,7 +567,7 @@ export async function fetchActiveBusinessMembership(
 ): Promise<ActiveBusinessMemberProfile | null> {
   const { data } = await supabase
     .from("business_members")
-    .select("id, business_id, role, display_name, status")
+    .select(BUSINESS_MEMBER_SELECT_COLUMNS)
     .eq("user_id", userId)
     .eq("status", "active")
     .maybeSingle();
