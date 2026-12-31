@@ -23,7 +23,7 @@ export function EtbCurrencyLogo({
       testID={testID}
       source={BIRR_CURRENCY_LOGO}
       style={{
-        width: Math.round(size * 0.68),
+        width: size,
         height: size,
       }}
       tintColor={resolvedTint}
